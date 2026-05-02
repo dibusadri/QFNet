@@ -58,6 +58,27 @@ def binary_cross_entropy(y_hat: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
 # ──────────────────────────────────────────────
 
 
+def _expand_strongly_entangling(op: qml.operation.Operation) -> list[qml.operation.Operation]:
+    """Descompone una operación StronglyEntanglingLayers en sus puertas elementales.
+
+    PennyLane expande internamente StronglyEntanglingLayers en una secuencia de
+    RX, RY, RZ y CNOT. Esta función usa ``qml.tape.QuantumScript`` para obtener
+    esa expansión.
+
+    Args:
+        op: Operación StronglyEntanglingLayers.
+
+    Returns:
+        Lista de operaciones elementales (RX, RY, RZ, CNOT, etc.).
+    """
+    with qml.queuing.AnnotatedQueue() as q:
+        op.queue()
+    tape = qml.tape.QuantumScript.from_queue(q)
+    # La expansión se obtiene con tape.expand()
+    expanded = tape.expand()
+    return expanded.operations
+
+
 def _draw_circuit_ops(qnode: qml.QNode) -> list[qml.operation.Operation]:
     """Ejecuta el QNode con parámetros dummy para extraer las operaciones.
 
@@ -87,45 +108,49 @@ def _draw_circuit_ops(qnode: qml.QNode) -> list[qml.operation.Operation]:
 def circuit_metrics(qnode: qml.QNode) -> dict:
     """Calcula métricas del circuito SASQuaTCh.
 
+    Desglosa todas las puertas compuestas (QFT, StronglyEntanglingLayers, etc.)
+    en sus puertas elementales para un recuento detallado.
+
     Args:
         qnode: QNode de PennyLane del circuito SASQuaTCh.
 
     Returns:
         Diccionario con: n_qubits, depth, n_gates, n_2qubit_gates,
-        gate_breakdown, n_params.
+        gate_breakdown_detallado, n_params.
     """
     ops = _draw_circuit_ops(qnode)
 
-    gate_names = [op.name for op in ops]
-    n_2q = sum(1 for op in ops if len(op.wires) >= 2)
+    # Expandir todas las operaciones compuestas en puertas elementales
+    expanded_ops: list[qml.operation.Operation] = []
+    for op in ops:
+        if op.name in ("StronglyEntanglingLayers", "QFT", "Adjoint(QFT)"):
+            expanded_ops.extend(_expand_strongly_entangling(op))
+        else:
+            expanded_ops.append(op)
+
+    gate_names = [op.name for op in expanded_ops]
+    n_2q = sum(1 for op in expanded_ops if len(op.wires) >= 2)
 
     # Calcular profundidad (contando capas paralelizables)
-    n_qubits = max(max(op.wires) for op in ops) + 1 if ops else 0
+    n_qubits = max(max(op.wires) for op in expanded_ops) + 1 if expanded_ops else 0
     qubit_depth = [0] * n_qubits
-    for op in ops:
+    for op in expanded_ops:
         affected = list(op.wires)
         gate_layer = max(qubit_depth[q] for q in affected) + 1
         for q in affected:
             qubit_depth[q] = gate_layer
     depth = max(qubit_depth) if qubit_depth else 0
 
-    # Número de parámetros entrenables (StronglyEntanglingLayers + CRX/RX/CRZ/RZ)
+    # Número de parámetros entrenables
     n_params = 0
-    for op in ops:
-        if op.name == "StronglyEntanglingLayers":
-            # Parámetros: array de shape (L, N, 3)
-            for p in op.parameters:
-                if isinstance(p, np.ndarray):
-                    n_params += p.size
-                elif hasattr(p, "numel"):
-                    n_params += p.numel()
-        elif op.name in ("CRX", "RX", "CRZ", "RZ"):
+    for op in expanded_ops:
+        if op.name in ("RX", "RY", "RZ", "CRX", "CRY", "CRZ", "Rot"):
             n_params += len(op.parameters)
 
     return {
         "n_qubits": n_qubits,
         "depth": depth,
-        "n_gates_total": len(ops),
+        "n_gates_total": len(expanded_ops),
         "n_2qubit_gates": n_2q,
         "gate_breakdown": dict(Counter(gate_names)),
         "n_trainable_params": n_params,
@@ -233,7 +258,10 @@ def plot_curves(
     test_acc: float,
     results_dir: str,
 ) -> str:
-    """Genera y guarda gráficas de pérdida y accuracy.
+    """Genera y guarda gráficas de pérdida y accuracy en formato 2×2.
+
+    Sigue el mismo estilo que DisCoCirc: cuatro subfigures separadas para
+    train loss, validation loss, train accuracy y validation accuracy.
 
     Args:
         history: Diccionario con 'train_loss', 'dev_loss', 'train_acc', 'dev_acc'.
@@ -245,37 +273,46 @@ def plot_curves(
     """
     epochs = range(1, len(history["train_loss"]) + 1)
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
+    fig, ((ax_tl, ax_tr), (ax_bl, ax_br)) = plt.subplots(
+        2, 2, sharex=True, figsize=(10, 6),
+    )
+    colors = iter(plt.rcParams["axes.prop_cycle"].by_key()["color"])
 
     # Título general con test accuracy
     fig.suptitle(
-        f"Curvas de entrenamiento — Test Accuracy: {test_acc:.2%}",
-        fontsize=13, fontweight="bold", y=1.02,
+        f"SASQuaTCh Training — Test Acc: {test_acc:.2%}",
+        fontsize=13, fontweight="bold",
     )
 
-    # Pérdida
-    ax1.plot(epochs, history["train_loss"], label="Train Loss", alpha=0.8)
-    ax1.plot(epochs, history["dev_loss"], label="Dev Loss", alpha=0.8)
-    ax1.set_xlabel("Epoch")
-    ax1.set_ylabel("Loss")
-    ax1.set_title("Loss Curves")
-    ax1.legend()
-    ax1.grid(alpha=0.3)
+    # (0,0) — Train Loss
+    ax_tl.plot(epochs, history["train_loss"], color=next(colors))
+    ax_tl.set_title("Training")
+    ax_tl.set_ylabel("Loss")
+    ax_tl.grid(alpha=0.3)
 
-    # Accuracy
-    ax2.plot(epochs, history["train_acc"], label="Train Acc", alpha=0.8)
-    ax2.plot(epochs, history["dev_acc"], label="Dev Acc", alpha=0.8)
-    ax2.axhline(y=test_acc, color="g", linestyle="--",
-                label=f"Test Acc = {test_acc:.2%}", alpha=0.8)
-    ax2.set_xlabel("Epoch")
-    ax2.set_ylabel("Accuracy")
-    ax2.set_title("Accuracy Curves")
-    ax2.legend()
-    ax2.grid(alpha=0.3)
+    # (0,1) — Validation Loss
+    ax_tr.plot(epochs, history["dev_loss"], color=next(colors))
+    ax_tr.set_title("Validation")
+    ax_tr.grid(alpha=0.3)
 
-    plt.tight_layout()
+    # (1,0) — Train Accuracy
+    ax_bl.plot(epochs, history["train_acc"], color=next(colors))
+    ax_bl.set_xlabel("Epoch")
+    ax_bl.set_ylabel("Accuracy")
+    ax_bl.grid(alpha=0.3)
+
+    # (1,1) — Validation Accuracy + línea test
+    c_val = next(colors)
+    ax_br.plot(epochs, history["dev_acc"], color=c_val, label="Val Acc")
+    ax_br.axhline(y=test_acc, color="g", linestyle="--",
+                  label=f"Test Acc = {test_acc:.2%}", alpha=0.8)
+    ax_br.set_xlabel("Epoch")
+    ax_br.legend(fontsize="small")
+    ax_br.grid(alpha=0.3)
+
+    fig.tight_layout()
     path = os.path.join(results_dir, "curves.png")
-    plt.savefig(path, dpi=150, bbox_inches="tight")
+    fig.savefig(path, dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Curves guardadas en: {path}")
     return path

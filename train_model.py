@@ -88,13 +88,13 @@ def warmup_estimate(
 
     has_grad = any(gn is not None and gn > 0 for _, gn in grad_norms)
     if not has_grad:
-        print("  ⚠️  ¡ATENCIÓN! Ningún gradiente fluye a los parámetros del circuito.")
+        print("    ¡ATENCIÓN! Ningún gradiente fluye a los parámetros del circuito.")
         print("     Posibles causas:")
         print("       - diff_method inadecuado para la arquitectura")
         print("       - AmplitudeEmbedding con normalize=True rompe el gradiente")
         print("       - Las features de entrada no requieren gradiente (no es necesario)")
     else:
-        print("  ✅ Gradientes fluyendo correctamente:")
+        print("  Gradientes fluyendo correctamente:")
         for name, gn in grad_norms:
             if gn is not None:
                 print(f"     {name}: grad_norm = {gn:.6f}")
