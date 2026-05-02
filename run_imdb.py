@@ -121,9 +121,21 @@ def main():
         test_f, test_l,
     )
 
+    def _fmt(secs: float) -> str:
+        m, s = divmod(int(secs), 60)
+        h, m = divmod(m, 60)
+        if h > 0:
+            return f"{h}h {m}m {s}s"
+        elif m > 0:
+            return f"{m}m {s}s"
+        else:
+            return f"{s}s"
+
     print(f"\n Entrenamiento completado.")
-    print(f"   Test accuracy: {results['test_acc']:.2%}")
-    print(f"   Resultados en: {results['results_dir']}")
+    print(f"   Test accuracy:  {results['test_acc']:.2%}")
+    print(f"   Tiempo total:   {_fmt(results['t_total'])}")
+    print(f"   Tiempo entren.: {_fmt(results['t_train'])}")
+    print(f"   Resultados en:  {results['results_dir']}")
 
 
 if __name__ == "__main__":

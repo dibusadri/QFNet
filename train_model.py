@@ -370,6 +370,21 @@ def run_training(
 
     t_total = time.perf_counter() - t_total_start
 
+    # ── Mostrar tiempos ──
+    def _fmt(secs: float) -> str:
+        m, s = divmod(int(secs), 60)
+        h, m = divmod(m, 60)
+        if h > 0:
+            return f"{h}h {m}m {s}s"
+        elif m > 0:
+            return f"{m}m {s}s"
+        else:
+            return f"{s}s"
+
+    print(f"\n  Tiempo warmup:     {_fmt(warmup_time)}")
+    print(f"  Tiempo entrenamiento: {_fmt(t_train)}")
+    print(f"  Tiempo total:      {_fmt(t_total)}")
+
     # ── Guardar resultados ──
     save_training_log(history, results_dir)
     plot_curves(history, test_acc, results_dir)
@@ -379,6 +394,7 @@ def run_training(
         test_loss=test_loss,
         t_total=t_total,
         t_train=t_train,
+        warmup_time=warmup_time,
         start_dt=start_dt,
         config=config.to_dict(),
         results_dir=results_dir,

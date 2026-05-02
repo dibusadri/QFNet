@@ -327,6 +327,7 @@ def save_summary(
     start_dt: str,
     config: dict,
     results_dir: str,
+    warmup_time: float = 0.0,
 ) -> str:
     """Guarda un resumen de la ejecución.
 
@@ -339,6 +340,7 @@ def save_summary(
         start_dt: Fecha/hora de inicio.
         config: Configuración usada.
         results_dir: Directorio de resultados.
+        warmup_time: Tiempo de warmup en segundos (opcional).
 
     Returns:
         Ruta al archivo guardado.
@@ -347,6 +349,7 @@ def save_summary(
         "start_time": start_dt,
         "total_time_seconds": t_total,
         "training_time_seconds": t_train,
+        "warmup_time_seconds": warmup_time,
         "test_accuracy": test_acc,
         "test_loss": test_loss,
         "best_dev_accuracy": max(history["dev_acc"]) if history["dev_acc"] else 0.0,
