@@ -1,0 +1,22 @@
+name: TFM_2
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.10.19
+  - pip
+  - numpy<2.0
+  - scipy
+  - matplotlib
+  - jupyter
+  - ipykernel
+  - pytorch=2.2.2
+  - cpuonly
+  - pip:
+    - pennylane>=0.39
+    - gensim>=4.3
+    - nltk>=3.9
+    - datasets>=3.0
+    - scikit-learn>=1.4
+    - tqdm
+    - pytest
