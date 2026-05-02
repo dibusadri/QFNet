@@ -186,21 +186,25 @@ def _prepare_data(cfg: Config):
     cache_dir = os.path.join(cfg.circuits_dir, cfg.dataset)
     os.makedirs(cache_dir, exist_ok=True)
 
+    # Incluir subsample en el nombre del caché para que cada
+    # configuración tenga su propia caché.
+    subsample_suffix = f"_sub{cfg.subsample}" if cfg.subsample else ""
+
     print("Generando features (amplitude encoding)...")
     train_f, train_l = prepare_dataset(
         "train", w2v_model, cfg.max_tokens, cfg.max_features,
         train_items,
-        cache_path=os.path.join(cache_dir, "train.pkl"),
+        cache_path=os.path.join(cache_dir, f"train{subsample_suffix}.pkl"),
     )
     dev_f, dev_l = prepare_dataset(
         "dev", w2v_model, cfg.max_tokens, cfg.max_features,
         dev_items,
-        cache_path=os.path.join(cache_dir, "dev.pkl"),
+        cache_path=os.path.join(cache_dir, f"dev{subsample_suffix}.pkl"),
     )
     test_f, test_l = prepare_dataset(
         "test", w2v_model, cfg.max_tokens, cfg.max_features,
         test_items,
-        cache_path=os.path.join(cache_dir, "test.pkl"),
+        cache_path=os.path.join(cache_dir, f"test{subsample_suffix}.pkl"),
     )
 
     print(f"\nFeatures shape — train: {train_f.shape}, dev: {dev_f.shape}, test: {test_f.shape}")

@@ -91,17 +91,25 @@ def main():
     cache_dir = os.path.join(cfg.circuits_dir, "imdb")
     os.makedirs(cache_dir, exist_ok=True)
 
+    # Incluir subsample en el nombre del caché para que cada
+    # configuración tenga su propia caché (evita confusiones
+    # al cambiar --subsample entre ejecuciones).
+    subsample_suffix = f"_sub{cfg.subsample}" if cfg.subsample else ""
+    cache_train = os.path.join(cache_dir, f"train{subsample_suffix}.pkl")
+    cache_dev   = os.path.join(cache_dir, f"dev{subsample_suffix}.pkl")
+    cache_test  = os.path.join(cache_dir, f"test{subsample_suffix}.pkl")
+
     train_f, train_l = prepare_dataset(
         "train", w2v_model, cfg.max_tokens, cfg.max_features,
-        train_items, cache_path=os.path.join(cache_dir, "train.pkl"),
+        train_items, cache_path=cache_train,
     )
     dev_f, dev_l = prepare_dataset(
         "dev", w2v_model, cfg.max_tokens, cfg.max_features,
-        dev_items, cache_path=os.path.join(cache_dir, "dev.pkl"),
+        dev_items, cache_path=cache_dev,
     )
     test_f, test_l = prepare_dataset(
         "test", w2v_model, cfg.max_tokens, cfg.max_features,
-        test_items, cache_path=os.path.join(cache_dir, "test.pkl"),
+        test_items, cache_path=cache_test,
     )
     print(f"  Features: train={train_f.shape}, dev={dev_f.shape}, test={test_f.shape}")
 
