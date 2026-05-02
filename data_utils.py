@@ -82,8 +82,8 @@ def load_imdb(
             "Instálalo con: pip install datasets"
         )
 
-    print("Descargando IMDb de HuggingFace (puede tardar ~1-2 min la primera vez)...")
-    dataset = load_dataset("imdb", cache_dir=data_dir, trust_remote_code=True)
+    print("Cargando IMDb desde HuggingFace...")
+    dataset = load_dataset("imdb", cache_dir=data_dir)
 
     # Test set ya viene separado
     test_raw = dataset["test"]
