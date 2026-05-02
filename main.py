@@ -243,7 +243,7 @@ def main() -> None:
             test_f, test_l,
         )
 
-        print(f"\n✅ Entrenamiento completado.")
+        print(f"\n Entrenamiento completado.")
         print(f"   Test accuracy: {results['test_acc']:.2%}")
         print(f"   Resultados en: {results['results_dir']}")
 
