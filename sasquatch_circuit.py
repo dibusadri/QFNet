@@ -75,12 +75,12 @@ class SASQuaTChCircuit:
             ``[P(0), P(1)]`` del qubit ancilla.
         """
         # 1. Amplitude Encoding en data qubits
-        #    NOTA: features ya vienen pre-normalizadas desde encode_review(),
-        #    por lo que normalize=False para no romper el gradiente en backprop.
+        #    normalize=True para que PennyLane normalice automáticamente.
+        #    La normalización es diferenciable, compatible con backprop.
         qml.AmplitudeEmbedding(
             features=inputs,
             wires=range(self.n_data),
-            normalize=False,
+            normalize=True,
         )
 
         # 2. QFT⊗N
