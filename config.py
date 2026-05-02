@@ -42,7 +42,7 @@ BATCH_SIZE: int = 4
 EPOCHS: int = 200
 """Número máximo de épocas de entrenamiento."""
 
-PATIENCE: int = 20
+PATIENCE: int = 5
 """Paciencia para early stopping (épocas sin mejora en dev loss)."""
 
 DEV_SPLIT: float = 0.15
