@@ -147,6 +147,7 @@ def _prepare_data(cfg: Config):
         train_items, dev_items, test_items = load_mc(data_dir)
     else:
         data_dir = os.path.join(cfg.dataset_dir, "imdb")
+        print("Cargando dataset IMDb...")
         train_items, dev_items, test_items = load_imdb(
             data_dir,
             subsample=cfg.subsample,
@@ -159,9 +160,11 @@ def _prepare_data(cfg: Config):
     print(f"Test items:  {len(test_items)}")
 
     # ── Tokenizar para Word2Vec ──
+    print("Tokenizando textos...")
     all_sentences = [
         tokenize(text) for _, text in (train_items + dev_items + test_items)
     ]
+    print(f"Total sentences tokenizadas: {len(all_sentences)}")
 
     # ── Word2Vec ──
     w2v_path = os.path.join(cfg.word2vec_dir, f"{cfg.dataset}_word2vec.model")
@@ -169,7 +172,7 @@ def _prepare_data(cfg: Config):
         print(f"Cargando Word2Vec desde: {w2v_path}")
         w2v_model = load_word2vec(w2v_path)
     else:
-        print("Entrenando Word2Vec CBOW...")
+        print("Entrenando Word2Vec CBOW (puede tardar varios minutos)...")
         w2v_model = train_word2vec(
             all_sentences,
             vector_size=cfg.v_word2vec,
@@ -183,6 +186,7 @@ def _prepare_data(cfg: Config):
     cache_dir = os.path.join(cfg.circuits_dir, cfg.dataset)
     os.makedirs(cache_dir, exist_ok=True)
 
+    print("Generando features (amplitude encoding)...")
     train_f, train_l = prepare_dataset(
         "train", w2v_model, cfg.max_tokens, cfg.max_features,
         train_items,
@@ -211,36 +215,43 @@ def _prepare_data(cfg: Config):
 
 def main() -> None:
     """Punto de entrada principal."""
-    # Detectar flag --interactive / -i antes de parsear
-    if "-i" in sys.argv or "--interactive" in sys.argv:
-        # Quitamos el flag para que argparse no se queje
-        argv_clean = [a for a in sys.argv[1:] if a not in ("-i", "--interactive")]
-        cfg = Config.from_args(argv_clean or None)
-        # Si no había otros argumentos, preguntamos interactivamente
-        if not argv_clean:
+    try:
+        # Detectar flag --interactive / -i antes de parsear
+        if "-i" in sys.argv or "--interactive" in sys.argv:
+            # Quitamos el flag para que argparse no se queje
+            argv_clean = [a for a in sys.argv[1:] if a not in ("-i", "--interactive")]
+            cfg = Config.from_args(argv_clean or None)
+            # Si no había otros argumentos, preguntamos interactivamente
+            if not argv_clean:
+                cfg = _ask_config()
+        elif len(sys.argv) > 1:
+            cfg = Config.from_args()
+        else:
             cfg = _ask_config()
-    elif len(sys.argv) > 1:
-        cfg = Config.from_args()
-    else:
-        cfg = _ask_config()
 
-    # Fijar semilla
-    np.random.seed(cfg.seed)
+        # Fijar semilla
+        np.random.seed(cfg.seed)
 
-    # Preparar datos
-    train_f, train_l, dev_f, dev_l, test_f, test_l = _prepare_data(cfg)
+        # Preparar datos
+        train_f, train_l, dev_f, dev_l, test_f, test_l = _prepare_data(cfg)
 
-    # Entrenar (run_training construye el circuito internamente)
-    results = run_training(
-        cfg,
-        train_f, train_l,
-        dev_f, dev_l,
-        test_f, test_l,
-    )
+        # Entrenar (run_training construye el circuito internamente)
+        results = run_training(
+            cfg,
+            train_f, train_l,
+            dev_f, dev_l,
+            test_f, test_l,
+        )
 
-    print(f"\n✅ Entrenamiento completado.")
-    print(f"   Test accuracy: {results['test_acc']:.2%}")
-    print(f"   Resultados en: {results['results_dir']}")
+        print(f"\n✅ Entrenamiento completado.")
+        print(f"   Test accuracy: {results['test_acc']:.2%}")
+        print(f"   Resultados en: {results['results_dir']}")
+
+    except Exception as e:
+        print(f"\n❌ Error: {e}", flush=True)
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
 
 
 if __name__ == "__main__":
