@@ -85,7 +85,7 @@ flowchart LR
     E --> F["U_kernelθ<br/>StronglyEntanglingLayers<br/>SOLO data qubits<br/>3 params/qubit/layer"]
     F --> G["IQFT⊗N<br/>N data qubits"]
     G --> H["H<br/>Hadamard<br/>ancilla"]
-    H --> I["U_pθ<br/>Perceptron<br/>CRX,RX,CRX,RX<br/>por data qubit"]
+    H --> I["U_pθ<br/>Perceptron<br/>CRX,RX,CRZ,RZ<br/>por data qubit"]
     I --> J["Medición<br/>Ancilla<br/>P|1⟩ para BCE"]
     
     style A fill:#f9f,stroke:#333
@@ -112,7 +112,7 @@ sequenceDiagram
     Note over q1,qN: U_kernel(θ) = L capas de StronglyEntanglingLayers<br/>Sobre q₁...q_N (NO ancilla)
     Note over q1,qN: IQFT⊗N aplicado a q₁...q_N
     Note over r: H (Hadamard) en ancilla
-    Note over r,qN: U_p(θ): por cada data qubit q_i:<br/>CRX(θ₁, q_i, r) → RX(θ₂, r) →<br/>CRX(θ₃, q_i, r) → RX(θ₄, r)
+    Note over r,qN: U_p(θ): por cada data qubit q_i:<br/>CRX(θ₁, q_i, r) → RX(θ₂, r) →<br/>CRZ(θ₃, q_i, r) → RZ(θ₄, r)
     Note over r: qml.probs(wires=[r]) → [P(0), P(1)]
 ```
 
@@ -155,11 +155,11 @@ sequenceDiagram
 
 #### Fase 6: U_p(θ) — Perceptron Readout (`ansatz_perceptron.py`)
 - **Operación**: Por cada qubit de datos `q_i` (i = 0, ..., N-1):
-  1. `qml.CRX(θ[4*i + 0], control=q_i, target=ancilla)` — RX controlada
+  1. `qml.CRX(θ[4*i + 0], wires=[q_i, ancilla])` — RX controlada por q_i
   2. `qml.RX(θ[4*i + 1], wires=ancilla)` — RX sin controlar (bias)
-  3. `qml.CRX(θ[4*i + 2], control=q_i, target=ancilla)` — RX controlada
-  4. `qml.RX(θ[4*i + 3], wires=ancilla)` — RX sin controlar (bias)
-- **Parámetros total perceptron**: `4 × N` (4 parámetros RX por cada qubit de datos)
+  3. `qml.CRZ(θ[4*i + 2], wires=[q_i, ancilla])` — RZ controlada por q_i
+  4. `qml.RZ(θ[4*i + 3], wires=ancilla)` — RZ sin controlar (bias)
+- **Parámetros total perceptron**: `4 × N` (CRX, RX, CRZ, RZ por cada qubit de datos)
 
 #### Fase 7: Medición
 - **Operación**: `qml.probs(wires=[ancilla_wire])`
@@ -220,12 +220,12 @@ def sasquatch_circuit(features, kernel_params, perceptron_params):
     # 5. Hadamard en ancilla
     qml.Hadamard(wires=[ancilla])
     
-    # 6. U_p(θ) — Perceptron
+    # 6. U_p(θ) — Perceptron (CRX, RX, CRZ, RZ por data qubit)
     for i in range(N):
-        qml.CRX(perceptron_params[4*i + 0], control=i, target=ancilla)
+        qml.CRX(perceptron_params[4*i + 0], wires=[i, ancilla])
         qml.RX(perceptron_params[4*i + 1], wires=ancilla)
-        qml.CRX(perceptron_params[4*i + 2], control=i, target=ancilla)
-        qml.RX(perceptron_params[4*i + 3], wires=ancilla)
+        qml.CRZ(perceptron_params[4*i + 2], wires=[i, ancilla])
+        qml.RZ(perceptron_params[4*i + 3], wires=ancilla)
     
     # 7. Medición
     return qml.probs(wires=[ancilla])
@@ -242,7 +242,7 @@ SASQuaTCh/
 ├── data_utils.py                 # Carga de datos, tokenización, Word2Vec
 ├── encoding.py                   # Amplitude encoding wrapper
 ├── ansatz_kernel.py              # U_kernel (StronglyEntanglingLayers, solo data qubits)
-├── ansatz_perceptron.py          # U_p (perceptron readout: CRX,RX,CRX,RX por data qubit)
+├── ansatz_perceptron.py          # U_p (perceptron readout: CRX,RX,CRZ,RZ por data qubit)
 ├── sasquatch_circuit.py          # Circuito SASQuaTCh completo + TorchLayer
 ├── train_model.py                # Pipeline de entrenamiento
 ├── utils.py                      # Métricas, plotting, logging

@@ -1,0 +1,247 @@
+"""
+Punto de entrada principal para el entrenamiento del modelo SASQuaTCh.
+
+Modo interactivo (por defecto):
+  - Pregunta al usuario los parámetros clave
+  - Prepara los datos (Word2Vec + amplitude encoding)
+  - Ejecuta el entrenamiento
+
+Modo CLI:
+  - Usa argparse para todos los parámetros
+  - Útil para ejecuciones automatizadas / scripts
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import numpy as np
+
+from config import Config, _compute_n_qubits
+from data_utils import (
+    load_mc,
+    load_imdb,
+    tokenize,
+    train_word2vec,
+    load_word2vec,
+    prepare_dataset,
+)
+from train_model import run_training
+from utils import circuit_metrics, save_circuit_metrics
+
+
+# ──────────────────────────────────────────────
+#  Configuración interactiva
+# ──────────────────────────────────────────────
+
+
+def _ask_config() -> Config:
+    """Solicita al usuario los parámetros de configuración.
+
+    Returns:
+        Config con los valores seleccionados.
+    """
+    cfg = Config()
+
+    print("=" * 60)
+    print("Configuración interactiva de SASQuaTCh")
+    print("=" * 60)
+
+    # Dataset
+    ds = input("Dataset [mc/imdb] (default: mc): ").strip().lower()
+    if ds in ("imdb", "i"):
+        cfg.dataset = "imdb"
+        cfg.max_tokens = 100
+    else:
+        cfg.dataset = "mc"
+        cfg.max_tokens = 17
+
+    # Qubits
+    n_q_str = input(
+        f"Número de qubits de datos (default: {_compute_n_qubits(cfg.max_tokens, cfg.v_word2vec)}): "
+    ).strip()
+    if n_q_str:
+        cfg.n_qubits_data = int(n_q_str)
+    else:
+        cfg.n_qubits_data = _compute_n_qubits(cfg.max_tokens, cfg.v_word2vec)
+
+    # Kernel layers
+    l_str = input(f"Capas del kernel ansatz (default: {cfg.l_kernel}): ").strip()
+    if l_str:
+        cfg.l_kernel = int(l_str)
+
+    # Learning rate
+    lr_str = input(f"Learning rate (default: {cfg.lr}): ").strip()
+    if lr_str:
+        cfg.lr = float(lr_str)
+
+    # Batch size
+    bs_str = input(f"Batch size (default: {cfg.batch_size}): ").strip()
+    if bs_str:
+        cfg.batch_size = int(bs_str)
+
+    # Epochs
+    ep_str = input(f"Épocas máximas (default: {cfg.epochs}): ").strip()
+    if ep_str:
+        cfg.epochs = int(ep_str)
+
+    # Patience
+    pat_str = input(f"Patience early stopping (default: {cfg.patience}): ").strip()
+    if pat_str:
+        cfg.patience = int(pat_str)
+
+    # Diff method
+    diff = input("Método de diferenciación [backprop/parameter-shift/best] (default: best): ").strip()
+    if diff in ("parameter-shift", "ps"):
+        cfg.diff_method = "parameter-shift"
+    elif diff in ("best", "b"):
+        cfg.diff_method = "best"
+
+    # Subsample (IMDb)
+    if cfg.dataset == "imdb":
+        sub_str = input("Subsample (número de muestras train, default: todas): ").strip()
+        if sub_str:
+            cfg.subsample = int(sub_str)
+
+    print("\n" + "=" * 60)
+    print(f"Dataset:          {cfg.dataset}")
+    print(f"Max tokens:       {cfg.max_tokens}")
+    print(f"Qubits datos:     {cfg.n_qubits_data}")
+    print(f"Qubits totales:   {cfg.n_total_qubits}")
+    print(f"Max features:     {cfg.max_features}")
+    print(f"Kernel layers:    {cfg.l_kernel}")
+    print(f"Params kernel:    {cfg.params_kernel}")
+    print(f"Params perceptron:{cfg.params_perceptron}")
+    print(f"Params totales:   {cfg.total_params}")
+    print(f"Learning rate:    {cfg.lr}")
+    print(f"Batch size:       {cfg.batch_size}")
+    print(f"Max epochs:       {cfg.epochs}")
+    print(f"Patience:         {cfg.patience}")
+    print(f"Diff method:      {cfg.diff_method}")
+    if cfg.subsample:
+        print(f"Subsample:        {cfg.subsample}")
+    print("=" * 60)
+
+    return cfg
+
+
+# ──────────────────────────────────────────────
+#  Preparación de datos
+# ──────────────────────────────────────────────
+
+
+def _prepare_data(cfg: Config):
+    """Prepara los datos: carga, Word2Vec, amplitude encoding.
+
+    Returns:
+        ``(train_f, train_l, dev_f, dev_l, test_f, test_l)``.
+    """
+    print("\n" + "=" * 60)
+    print("Preparando datos...")
+    print("=" * 60)
+
+    # ── Cargar items ──
+    if cfg.dataset == "mc":
+        data_dir = os.path.join(cfg.dataset_dir, "mc")
+        train_items, dev_items, test_items = load_mc(data_dir)
+    else:
+        data_dir = os.path.join(cfg.dataset_dir, "imdb")
+        train_items, dev_items, test_items = load_imdb(
+            data_dir,
+            subsample=cfg.subsample,
+            dev_split=cfg.dev_split,
+            seed=cfg.seed,
+        )
+
+    print(f"Train items: {len(train_items)}")
+    print(f"Dev items:   {len(dev_items)}")
+    print(f"Test items:  {len(test_items)}")
+
+    # ── Tokenizar para Word2Vec ──
+    all_sentences = [
+        tokenize(text) for _, text in (train_items + dev_items + test_items)
+    ]
+
+    # ── Word2Vec ──
+    w2v_path = os.path.join(cfg.word2vec_dir, f"{cfg.dataset}_word2vec.model")
+    if os.path.exists(w2v_path):
+        print(f"Cargando Word2Vec desde: {w2v_path}")
+        w2v_model = load_word2vec(w2v_path)
+    else:
+        print("Entrenando Word2Vec CBOW...")
+        w2v_model = train_word2vec(
+            all_sentences,
+            vector_size=cfg.v_word2vec,
+            path=w2v_path,
+        )
+
+    vocab_size = len(w2v_model.wv)
+    print(f"Vocabulario Word2Vec: {vocab_size} palabras")
+
+    # ── Preprocesar a amplitude features ──
+    cache_dir = os.path.join(cfg.circuits_dir, cfg.dataset)
+    os.makedirs(cache_dir, exist_ok=True)
+
+    train_f, train_l = prepare_dataset(
+        "train", w2v_model, cfg.max_tokens, cfg.max_features,
+        train_items,
+        cache_path=os.path.join(cache_dir, "train.pkl"),
+    )
+    dev_f, dev_l = prepare_dataset(
+        "dev", w2v_model, cfg.max_tokens, cfg.max_features,
+        dev_items,
+        cache_path=os.path.join(cache_dir, "dev.pkl"),
+    )
+    test_f, test_l = prepare_dataset(
+        "test", w2v_model, cfg.max_tokens, cfg.max_features,
+        test_items,
+        cache_path=os.path.join(cache_dir, "test.pkl"),
+    )
+
+    print(f"\nFeatures shape — train: {train_f.shape}, dev: {dev_f.shape}, test: {test_f.shape}")
+
+    return train_f, train_l, dev_f, dev_l, test_f, test_l
+
+
+# ──────────────────────────────────────────────
+#  Main
+# ──────────────────────────────────────────────
+
+
+def main() -> None:
+    """Punto de entrada principal."""
+    # Detectar flag --interactive / -i antes de parsear
+    if "-i" in sys.argv or "--interactive" in sys.argv:
+        # Quitamos el flag para que argparse no se queje
+        argv_clean = [a for a in sys.argv[1:] if a not in ("-i", "--interactive")]
+        cfg = Config.from_args(argv_clean or None)
+        # Si no había otros argumentos, preguntamos interactivamente
+        if not argv_clean:
+            cfg = _ask_config()
+    elif len(sys.argv) > 1:
+        cfg = Config.from_args()
+    else:
+        cfg = _ask_config()
+
+    # Fijar semilla
+    np.random.seed(cfg.seed)
+
+    # Preparar datos
+    train_f, train_l, dev_f, dev_l, test_f, test_l = _prepare_data(cfg)
+
+    # Entrenar (run_training construye el circuito internamente)
+    results = run_training(
+        cfg,
+        train_f, train_l,
+        dev_f, dev_l,
+        test_f, test_l,
+    )
+
+    print(f"\n✅ Entrenamiento completado.")
+    print(f"   Test accuracy: {results['test_acc']:.2%}")
+    print(f"   Resultados en: {results['results_dir']}")
+
+
+if __name__ == "__main__":
+    main()
