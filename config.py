@@ -21,8 +21,8 @@ from typing import Optional
 SEED: int = 42
 """Semilla global para reproducibilidad."""
 
-V_WORD2VEC: int = 4
-"""Dimensión de los embeddings de Word2Vec (CBOW)."""
+V_WORD2VEC: int = 8
+"""Dimensión de los embeddings de Word2Vec (CBOW). 4→8 duplica el espacio de Hilbert."""
 
 MAX_TOKENS_MC: int = 17
 """Máximo número de tokens para el dataset MC (17 palabras únicas)."""
@@ -192,6 +192,8 @@ class Config:
         parser.add_argument("--dataset", choices=["mc", "imdb"], default="mc")
         parser.add_argument("--max-tokens", type=int, default=None)
         parser.add_argument("--n-qubits-data", type=int, default=None)
+        parser.add_argument("--v-word2vec", type=int, default=V_WORD2VEC,
+                            help="Dimensión de embeddings Word2Vec (más grande = más qubits)")
         parser.add_argument("--l-kernel", type=int, default=L_KERNEL)
         parser.add_argument("--kernel-type",
                             choices=["strongly_entangling", "basic_entangling"],
@@ -219,6 +221,7 @@ class Config:
         cfg = Config(
             seed=args.seed,
             dataset=args.dataset,
+            v_word2vec=args.v_word2vec,
             l_kernel=args.l_kernel,
             kernel_type=args.kernel_type,
             init_scale=args.init_scale,

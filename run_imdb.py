@@ -30,8 +30,8 @@ import pennylane  # noqa: F401
 import argparse
 import numpy as np
 
-from config import Config
-from data_utils import load_imdb, load_word2vec, prepare_dataset
+from config import Config, _compute_n_qubits
+from data_utils import load_imdb, load_word2vec, prepare_dataset, train_word2vec, tokenize
 from train_model import run_training
 
 
@@ -56,10 +56,13 @@ def main():
                         help="Escala near-identity init (0.01-0.1 mitiga barren plateau)")
     parser.add_argument("--grad-clip", type=float, default=None,
                         help="Gradient clipping max norm (None = sin clipping)")
+    parser.add_argument("--v-word2vec", type=int, default=8,
+                        help="Dimensión de embeddings Word2Vec (4→8→16, más grande = más qubits)")
     args = parser.parse_args()
 
     cfg = Config(
         dataset="imdb",
+        v_word2vec=args.v_word2vec,
         epochs=args.epochs,
         lr=args.lr,
         batch_size=args.batch_size,
@@ -74,7 +77,8 @@ def main():
     if args.l_kernel is not None:
         cfg.l_kernel = args.l_kernel
     cfg.max_tokens = 100
-    cfg.n_qubits_data = 9  # 2^9 = 512 >= 400 features
+    # n_qubits_data dinámico según v_word2vec * max_tokens
+    cfg.n_qubits_data = _compute_n_qubits(cfg.max_tokens, cfg.v_word2vec)
 
     np.random.seed(cfg.seed)
 
@@ -85,6 +89,7 @@ def main():
     print(f"  Learning rate:    {cfg.lr}")
     print(f"  Batch size:       {cfg.batch_size}")
     print(f"  Diff method:      {cfg.diff_method}")
+    print(f"  Word2Vec dim:     {cfg.v_word2vec}")
     print(f"  Capas kernel:     {cfg.l_kernel}")
     print(f"  Kernel type:      {cfg.kernel_type}")
     print(f"  Init scale:       {cfg.init_scale}")
@@ -92,6 +97,7 @@ def main():
     print(f"  Patience:         {cfg.patience}")
     print(f"  Qubits datos:     {cfg.n_qubits_data}")
     print(f"  Qubits totales:   {cfg.n_total_qubits}")
+    print(f"  Max features:     {cfg.max_features}")
     print(f"  Parámetros:       {cfg.total_params}")
     if cfg.subsample:
         print(f"  Subsample:       {cfg.subsample}")
@@ -108,20 +114,34 @@ def main():
     )
     print(f"  Train: {len(train_items)}, Dev: {len(dev_items)}, Test: {len(test_items)}")
 
-    w2v_path = os.path.join(cfg.word2vec_dir, "imdb_word2vec.model")
-    w2v_model = load_word2vec(w2v_path)
+    # Word2Vec: cargar con la dimensión correcta o entrenar uno nuevo
+    w2v_path = os.path.join(cfg.word2vec_dir, f"imdb_word2vec_v{cfg.v_word2vec}.model")
+    if os.path.exists(w2v_path):
+        print(f"Cargando Word2Vec desde: {w2v_path}")
+        w2v_model = load_word2vec(w2v_path)
+    else:
+        print(f"Entrenando Word2Vec CBOW (vector_size={cfg.v_word2vec})...")
+        # Tokenizar todos los textos para entrenar word2vec
+        all_sentences = [
+            tokenize(text) for _, text in (train_items + dev_items + test_items)
+        ]
+        w2v_model = train_word2vec(
+            all_sentences,
+            vector_size=cfg.v_word2vec,
+            path=w2v_path,
+        )
     print(f"  Word2Vec vocab: {len(w2v_model.wv)}")
 
     cache_dir = os.path.join(cfg.circuits_dir, "imdb")
     os.makedirs(cache_dir, exist_ok=True)
 
-    # Incluir subsample en el nombre del caché para que cada
-    # configuración tenga su propia caché (evita confusiones
-    # al cambiar --subsample entre ejecuciones).
+    # Caché con versión de v_word2vec para invalidación automática
+    # al cambiar la dimensión de embeddings
+    v_suffix = f"_v{cfg.v_word2vec}"
     subsample_suffix = f"_sub{cfg.subsample}" if cfg.subsample else ""
-    cache_train = os.path.join(cache_dir, f"train{subsample_suffix}.pkl")
-    cache_dev   = os.path.join(cache_dir, f"dev{subsample_suffix}.pkl")
-    cache_test  = os.path.join(cache_dir, f"test{subsample_suffix}.pkl")
+    cache_train = os.path.join(cache_dir, f"train{v_suffix}{subsample_suffix}.pkl")
+    cache_dev   = os.path.join(cache_dir, f"dev{v_suffix}{subsample_suffix}.pkl")
+    cache_test  = os.path.join(cache_dir, f"test{v_suffix}{subsample_suffix}.pkl")
 
     train_f, train_l = prepare_dataset(
         "train", w2v_model, cfg.max_tokens, cfg.max_features,
