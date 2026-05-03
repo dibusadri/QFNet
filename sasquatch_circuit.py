@@ -8,10 +8,16 @@ Arquitectura (según Figuras 1-3 del paper arXiv:2403.14753):
 Donde:
   - |ψ⟩: estado inicial tras AmplitudeEmbedding en N qubits de datos
   - QFT⊗N / IQFT⊗N: transformada de Fourier cuántica por bloque
-  - U_kernel(θ): StronglyEntanglingLayers (solo data qubits, 3 params/qubit/layer)
+  - U_kernel(θ): kernel ansatz (solo data qubits, tipo configurable)
   - H: Hadamard en ancilla
   - U_p(θ): perceptron readout (CRX,RX,CRZ,RZ por data qubit)
   - Medición: qml.probs(wires=[ancilla]) → [P(0), P(1)]
+
+Tipos de kernel ansatz:
+  - ``'strongly_entangling'`` (default): qml.StronglyEntanglingLayers,
+    3 rotaciones (RY,RZ,RY) + CNOT por capa, params shape (L, N, 3).
+  - ``'basic_entangling'``: qml.BasicEntanglerLayers,
+    1 rotación (RX) + CNOT por capa, params shape (L, N).
 """
 
 from __future__ import annotations
@@ -27,24 +33,48 @@ class SASQuaTChCircuit:
     Args:
         n_data_qubits: Número de qubits de datos (N).
         l_kernel: Número de capas del kernel ansatz.
+        kernel_type: Tipo de kernel ansatz.
+            ``'strongly_entangling'`` (default): RY,RZ,RY + CNOT por capa.
+            ``'basic_entangling'``: RX + CNOT por capa (menos parámetros).
         diff_method: Método de diferenciación ('backprop' o 'parameter-shift').
     """
+
+    KERNEL_REGISTRY = {
+        "strongly_entangling": {
+            "template": qml.StronglyEntanglingLayers,
+            "shape_desc": (None, None, 3),  # (L, N, 3)
+            "params_per_qubit_per_layer": 3,
+        },
+        "basic_entangling": {
+            "template": qml.BasicEntanglerLayers,
+            "shape_desc": (None, None),      # (L, N)
+            "params_per_qubit_per_layer": 1,
+        },
+    }
 
     def __init__(
         self,
         n_data_qubits: int,
         l_kernel: int = 3,
+        kernel_type: str = "strongly_entangling",
         diff_method: str = "backprop",
     ) -> None:
+        if kernel_type not in self.KERNEL_REGISTRY:
+            raise ValueError(
+                f"kernel_type desconocido: '{kernel_type}'. "
+                f"Opciones: {list(self.KERNEL_REGISTRY)}"
+            )
         self.n_data = n_data_qubits
         self.n_total = n_data_qubits + 1  # +1 ancilla
         self.l_kernel = l_kernel
+        self.kernel_type = kernel_type
         self.diff_method = diff_method
 
         self.ancilla_wire = n_data_qubits  # el último wire
 
         # Parámetros derivados
-        self.params_kernel = l_kernel * 3 * n_data_qubits
+        ppqpl = self.KERNEL_REGISTRY[kernel_type]["params_per_qubit_per_layer"]
+        self.params_kernel = l_kernel * ppqpl * n_data_qubits
         self.params_perceptron = 4 * n_data_qubits
         self.total_params = self.params_kernel + self.params_perceptron
 
@@ -87,11 +117,9 @@ class SASQuaTChCircuit:
         # 2. QFT⊗N
         qml.QFT(wires=range(self.n_data))
 
-        # 3. U_kernel(θ) — SOLO data qubits
-        qml.StronglyEntanglingLayers(
-            kernel_params,
-            wires=range(self.n_data),
-        )
+        # 3. U_kernel(θ) — SOLO data qubits (tipo configurable)
+        kernel_template = self.KERNEL_REGISTRY[self.kernel_type]["template"]
+        kernel_template(kernel_params, wires=range(self.n_data))
 
         # 4. IQFT⊗N (QFT inverso)
         qml.adjoint(qml.QFT)(wires=range(self.n_data))
@@ -114,11 +142,21 @@ class SASQuaTChCircuit:
     def to_torch_layer(self) -> qml.qnn.TorchLayer:
         """Convierte el circuito en una capa PyTorch (TorchLayer).
 
+        El shape de ``kernel_params`` depende del tipo de kernel:
+        ``strongly_entangling`` → ``(L, N, 3)``, ``basic_entangling`` → ``(L, N)``.
+
         Returns:
             ``qml.qnn.TorchLayer`` listo para integrar en un ``nn.Module``.
         """
+        if self.kernel_type == "strongly_entangling":
+            kernel_shape = (self.l_kernel, self.n_data, 3)
+        elif self.kernel_type == "basic_entangling":
+            kernel_shape = (self.l_kernel, self.n_data)
+        else:
+            raise ValueError(f"kernel_type no soportado: {self.kernel_type}")
+
         weight_shapes = {
-            "kernel_params": (self.l_kernel, self.n_data, 3),
+            "kernel_params": kernel_shape,
             "perceptron_params": (self.params_perceptron,),
         }
         return qml.qnn.TorchLayer(self._qnode, weight_shapes)
@@ -128,6 +166,7 @@ class SASQuaTChCircuit:
             f"SASQuaTChCircuit(n_data={self.n_data}, "
             f"n_total={self.n_total}, "
             f"l_kernel={self.l_kernel}, "
+            f"kernel_type={self.kernel_type}, "
             f"params_kernel={self.params_kernel}, "
             f"params_perceptron={self.params_perceptron}, "
             f"total_params={self.total_params})"

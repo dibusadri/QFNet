@@ -33,6 +33,16 @@ MAX_TOKENS_IMDB: int = 100
 L_KERNEL: int = 3
 """Número de capas del kernel ansatz (StronglyEntanglingLayers)."""
 
+KERNEL_TYPE: str = "strongly_entangling"
+"""Tipo de kernel ansatz: 'strongly_entangling' (3 rot + CNOT) o 'basic_entangling' (1 rot + CNOT)."""
+
+INIT_SCALE: float = 0.1
+"""Escala para near-identity initialization de parámetros del circuito.
+Valores pequeños (~0.01-0.1) mitigan barren plateau al empezar cerca de la identidad."""
+
+GRAD_CLIP: Optional[float] = None
+"""Valor máximo de norma de gradiente (gradient clipping). None = sin clipping."""
+
 LR: float = 1e-3
 """Learning rate inicial."""
 
@@ -108,6 +118,8 @@ class Config:
     # Circuito
     n_qubits_data: int = 7                  # Se recalcula según max_tokens
     l_kernel: int = L_KERNEL
+    kernel_type: str = KERNEL_TYPE
+    init_scale: float = INIT_SCALE
 
     # Entrenamiento
     lr: float = LR
@@ -118,6 +130,7 @@ class Config:
     scheduler_factor: float = SCHEDULER_FACTOR
     scheduler_patience: int = SCHEDULER_PATIENCE
     diff_method: str = DIFF_METHOD
+    grad_clip: Optional[float] = GRAD_CLIP
 
     # Directorios
     dataset_dir: str = DATASET_DIR
@@ -140,7 +153,13 @@ class Config:
 
     @property
     def params_kernel(self) -> int:
-        """Número de parámetros del kernel ansatz: L * 3 * N."""
+        """Número de parámetros del kernel ansatz, según el tipo.
+
+        - 'strongly_entangling': L * 3 * N  (RY, RZ, RY + CNOT por capa)
+        - 'basic_entangling':    L * N      (RX + CNOT por capa)
+        """
+        if self.kernel_type == "basic_entangling":
+            return self.l_kernel * self.n_qubits_data
         return self.l_kernel * 3 * self.n_qubits_data
 
     @property
@@ -174,6 +193,14 @@ class Config:
         parser.add_argument("--max-tokens", type=int, default=None)
         parser.add_argument("--n-qubits-data", type=int, default=None)
         parser.add_argument("--l-kernel", type=int, default=L_KERNEL)
+        parser.add_argument("--kernel-type",
+                            choices=["strongly_entangling", "basic_entangling"],
+                            default=KERNEL_TYPE,
+                            help="Tipo de kernel ansatz")
+        parser.add_argument("--init-scale", type=float, default=INIT_SCALE,
+                            help="Escala de init near-identity (0.01-0.1 mitiga barren plateau)")
+        parser.add_argument("--grad-clip", type=float, default=None,
+                            help="Gradient clipping max norm (None = sin clipping)")
         parser.add_argument("--lr", type=float, default=LR)
         parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
         parser.add_argument("--epochs", type=int, default=EPOCHS)
@@ -193,6 +220,9 @@ class Config:
             seed=args.seed,
             dataset=args.dataset,
             l_kernel=args.l_kernel,
+            kernel_type=args.kernel_type,
+            init_scale=args.init_scale,
+            grad_clip=args.grad_clip,
             lr=args.lr,
             batch_size=args.batch_size,
             epochs=args.epochs,

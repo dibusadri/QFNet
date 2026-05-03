@@ -108,8 +108,9 @@ def _draw_circuit_ops(qnode: qml.QNode) -> list[qml.operation.Operation]:
 def circuit_metrics(qnode: qml.QNode) -> dict:
     """Calcula métricas del circuito SASQuaTCh.
 
-    Desglosa todas las puertas compuestas (QFT, StronglyEntanglingLayers, etc.)
-    en sus puertas elementales para un recuento detallado.
+    Desglosa todas las puertas compuestas (QFT, StronglyEntanglingLayers,
+    BasicEntanglerLayers, etc.) en sus puertas elementales para un
+    recuento detallado.
 
     Args:
         qnode: QNode de PennyLane del circuito SASQuaTCh.
@@ -121,9 +122,15 @@ def circuit_metrics(qnode: qml.QNode) -> dict:
     ops = _draw_circuit_ops(qnode)
 
     # Expandir todas las operaciones compuestas en puertas elementales
+    TEMPLATES_TO_EXPAND = {
+        "StronglyEntanglingLayers",
+        "BasicEntanglerLayers",
+        "QFT",
+        "Adjoint(QFT)",
+    }
     expanded_ops: list[qml.operation.Operation] = []
     for op in ops:
-        if op.name in ("StronglyEntanglingLayers", "QFT", "Adjoint(QFT)"):
+        if op.name in TEMPLATES_TO_EXPAND:
             expanded_ops.extend(_expand_strongly_entangling(op))
         else:
             expanded_ops.append(op)

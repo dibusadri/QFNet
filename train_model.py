@@ -170,6 +170,8 @@ def train_with_early_stopping(
         patience=config.scheduler_patience,
     )
 
+    grad_clip = config.grad_clip
+
     history = {
         "train_loss": [],
         "train_acc": [],
@@ -199,6 +201,13 @@ def train_with_early_stopping(
             acc = accuracy(y_hat, labels)
 
             loss.backward()
+
+            # Gradient clipping (opcional, mitiga barren plateau)
+            if grad_clip is not None:
+                torch.nn.utils.clip_grad_norm_(
+                    model.parameters(), max_norm=grad_clip
+                )
+
             optimizer.step()
 
             epoch_train_loss += loss.item()
@@ -259,6 +268,30 @@ def train_with_early_stopping(
 # ──────────────────────────────────────────────
 
 
+def _init_near_identity(
+    model: torch.nn.Module,
+    kernel_scale: float = 0.1,
+    perceptron_scale: float = 0.1,
+) -> None:
+    """Inicializa los parámetros del circuito cerca de la identidad.
+
+    Asigna valores aleatorios pequeños (~Uniform(-scale, scale)) a los
+    parámetros del kernel y del perceptron. Esto mitiga el barren plateau
+    porque el circuito empieza cerca de la identidad, permitiendo que
+    los gradientes fluyan al inicio del entrenamiento.
+
+    Args:
+        model: Modelo TorchLayer que contiene los parámetros.
+        kernel_scale: Escala para parámetros del kernel.
+        perceptron_scale: Escala para parámetros del perceptron.
+    """
+    for name, param in model.named_parameters():
+        if "kernel" in name:
+            param.data.uniform_(-kernel_scale, kernel_scale)
+        elif "perceptron" in name:
+            param.data.uniform_(-perceptron_scale, perceptron_scale)
+
+
 def run_training(
     config: Config,
     train_features: np.ndarray,
@@ -301,6 +334,7 @@ def run_training(
     circuit = SASQuaTChCircuit(
         n_data_qubits=config.n_qubits_data,
         l_kernel=config.l_kernel,
+        kernel_type=config.kernel_type,
         diff_method=config.diff_method,
     )
     print(f"  {circuit}")
@@ -320,6 +354,14 @@ def run_training(
 
     model = circuit.to_torch_layer()
     print(f"  Model: {model}")
+
+    # ── Near-identity initialization ──
+    if config.init_scale > 0:
+        print(f"  Init near-identity con scale={config.init_scale}")
+        _init_near_identity(model, kernel_scale=config.init_scale,
+                            perceptron_scale=config.init_scale)
+    else:
+        print("  Usando inicialización por defecto (init_scale=0)")
 
     # ── Warmup ──
     print("\nWarmup (forward+backward con 1 muestra)...")
@@ -355,6 +397,9 @@ def run_training(
     print(f"  Batch size:    {config.batch_size}")
     print(f"  Max epochs:    {config.epochs}")
     print(f"  Patience:      {config.patience}")
+    print(f"  Init scale:    {config.init_scale}")
+    print(f"  Grad clip:     {config.grad_clip}")
+    print(f"  Kernel type:   {config.kernel_type}")
     print("=" * 60)
 
     history, t_train = train_with_early_stopping(

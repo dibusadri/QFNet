@@ -48,6 +48,14 @@ def main():
                         help="Early stopping patience (default: 5 de config.py)")
     parser.add_argument("--l-kernel", type=int, default=None,
                         help="Número de capas del kernel ansatz (default: 3)")
+    parser.add_argument("--kernel-type",
+                        choices=["strongly_entangling", "basic_entangling"],
+                        default="strongly_entangling",
+                        help="Tipo de kernel ansatz")
+    parser.add_argument("--init-scale", type=float, default=0.1,
+                        help="Escala near-identity init (0.01-0.1 mitiga barren plateau)")
+    parser.add_argument("--grad-clip", type=float, default=None,
+                        help="Gradient clipping max norm (None = sin clipping)")
     args = parser.parse_args()
 
     cfg = Config(
@@ -57,6 +65,9 @@ def main():
         batch_size=args.batch_size,
         diff_method=args.diff_method,
         subsample=args.subsample,
+        kernel_type=args.kernel_type,
+        init_scale=args.init_scale,
+        grad_clip=args.grad_clip,
     )
     if args.patience is not None:
         cfg.patience = args.patience
@@ -70,17 +81,20 @@ def main():
     print("=" * 60)
     print("SASQuaTCh — Entrenamiento con IMDb")
     print("=" * 60)
-    print(f"  Épocas:        {cfg.epochs}")
-    print(f"  Learning rate:  {cfg.lr}")
-    print(f"  Batch size:    {cfg.batch_size}")
-    print(f"  Diff method:   {cfg.diff_method}")
-    print(f"  Capas kernel:  {cfg.l_kernel}")
-    print(f"  Patience:      {cfg.patience}")
-    print(f"  Qubits datos:  {cfg.n_qubits_data}")
-    print(f"  Qubits totales: {cfg.n_total_qubits}")
-    print(f"  Parámetros:    {cfg.total_params}")
+    print(f"  Épocas:          {cfg.epochs}")
+    print(f"  Learning rate:    {cfg.lr}")
+    print(f"  Batch size:       {cfg.batch_size}")
+    print(f"  Diff method:      {cfg.diff_method}")
+    print(f"  Capas kernel:     {cfg.l_kernel}")
+    print(f"  Kernel type:      {cfg.kernel_type}")
+    print(f"  Init scale:       {cfg.init_scale}")
+    print(f"  Grad clip:        {cfg.grad_clip}")
+    print(f"  Patience:         {cfg.patience}")
+    print(f"  Qubits datos:     {cfg.n_qubits_data}")
+    print(f"  Qubits totales:   {cfg.n_total_qubits}")
+    print(f"  Parámetros:       {cfg.total_params}")
     if cfg.subsample:
-        print(f"  Subsample:     {cfg.subsample}")
+        print(f"  Subsample:       {cfg.subsample}")
     print("=" * 60)
 
     # Preparar datos
