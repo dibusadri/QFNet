@@ -44,6 +44,10 @@ def main():
                         default="backprop")
     parser.add_argument("--subsample", type=int, default=None,
                         help="Usar solo N muestras de train (para pruebas rápidas)")
+    parser.add_argument("--patience", type=int, default=None,
+                        help="Early stopping patience (default: 5 de config.py)")
+    parser.add_argument("--l-kernel", type=int, default=None,
+                        help="Número de capas del kernel ansatz (default: 3)")
     args = parser.parse_args()
 
     cfg = Config(
@@ -54,6 +58,10 @@ def main():
         diff_method=args.diff_method,
         subsample=args.subsample,
     )
+    if args.patience is not None:
+        cfg.patience = args.patience
+    if args.l_kernel is not None:
+        cfg.l_kernel = args.l_kernel
     cfg.max_tokens = 100
     cfg.n_qubits_data = 9  # 2^9 = 512 >= 400 features
 
@@ -62,15 +70,17 @@ def main():
     print("=" * 60)
     print("SASQuaTCh — Entrenamiento con IMDb")
     print("=" * 60)
-    print(f"  Épocas:       {cfg.epochs}")
-    print(f"  Learning rate: {cfg.lr}")
-    print(f"  Batch size:   {cfg.batch_size}")
-    print(f"  Diff method:  {cfg.diff_method}")
-    print(f"  Qubits datos: {cfg.n_qubits_data}")
+    print(f"  Épocas:        {cfg.epochs}")
+    print(f"  Learning rate:  {cfg.lr}")
+    print(f"  Batch size:    {cfg.batch_size}")
+    print(f"  Diff method:   {cfg.diff_method}")
+    print(f"  Capas kernel:  {cfg.l_kernel}")
+    print(f"  Patience:      {cfg.patience}")
+    print(f"  Qubits datos:  {cfg.n_qubits_data}")
     print(f"  Qubits totales: {cfg.n_total_qubits}")
-    print(f"  Parámetros:   {cfg.total_params}")
+    print(f"  Parámetros:    {cfg.total_params}")
     if cfg.subsample:
-        print(f"  Subsample:    {cfg.subsample}")
+        print(f"  Subsample:     {cfg.subsample}")
     print("=" * 60)
 
     # Preparar datos
