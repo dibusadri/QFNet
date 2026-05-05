@@ -1,16 +1,16 @@
 """
 Script lanzador para entrenar SASQuaTCh con IMDb.
 
-Ejecución (dentro de SASQuaTCh/):
+Ejecucion (dentro de SASQuaTCh/):
     .venv\Scripts\python.exe run_imdb.py [--epochs 50] [--lr 0.001] [--batch-size 32]
 
-O desde la raíz:
+O desde la raiz:
     SASQuaTCh\.venv\Scripts\python.exe SASQuaTCh/run_imdb.py [--epochs 50]
 
 NOTA: Este script evita el segfault (STATUS_ACCESS_VIOLATION) que ocurre
-al ejecutar main.py directamente. El problema es un bug de inicialización
+al ejecutar main.py directamente. El problema es un bug de inicializacion
 de las extensiones C++ de PennyLane con circuitos de 10+ qubits.
-La solución es importar pennylane al principio del script.
+La solucion es importar pennylane al principio del script.
 """
 import sys
 import os
@@ -21,17 +21,20 @@ os.chdir(script_dir)
 if script_dir not in sys.path:
     sys.path.insert(0, script_dir)
 
-# Importar pennylane AL PRINCIPIO para forzar la inicialización temprana
+# Importar pennylane AL PRINCIPIO para forzar la inicializacion temprana
 # de sus extensiones C++. Esto evita el segfault STATUS_ACCESS_VIOLATION
 # que ocurre con circuitos de 10+ qubits cuando pennylane se importa
-# más tarde dentro del flujo de ejecución.
+# mas tarde dentro del flujo de ejecucion.
 import pennylane  # noqa: F401
 
 import argparse
 import numpy as np
 
-from config import Config, _compute_n_qubits
-from data_utils import load_imdb, load_word2vec, prepare_dataset, train_word2vec, tokenize
+from config import Config, _compute_n_qubits, _round_to_power_of_two, MAX_TOKENS_IMDB
+from data_utils import (
+    load_imdb, load_word2vec, prepare_dataset, train_word2vec, tokenize,
+    compute_token_statistics,
+)
 from train_model import run_training
 
 
@@ -43,11 +46,11 @@ def main():
     parser.add_argument("--diff-method", choices=["backprop", "parameter-shift", "best"],
                         default="backprop")
     parser.add_argument("--subsample", type=int, default=None,
-                        help="Usar solo N muestras de train (para pruebas rápidas)")
+                        help="Usar solo N muestras de train (para pruebas rapidas)")
     parser.add_argument("--patience", type=int, default=None,
                         help="Early stopping patience (default: 5 de config.py)")
     parser.add_argument("--l-kernel", type=int, default=None,
-                        help="Número de capas del kernel ansatz (default: 3)")
+                        help="Numero de capas del kernel ansatz (default: 3)")
     parser.add_argument("--kernel-type",
                         choices=["strongly_entangling", "basic_entangling"],
                         default="strongly_entangling",
@@ -57,7 +60,12 @@ def main():
     parser.add_argument("--grad-clip", type=float, default=None,
                         help="Gradient clipping max norm (None = sin clipping)")
     parser.add_argument("--v-word2vec", type=int, default=8,
-                        help="Dimensión de embeddings Word2Vec (4→8→16, más grande = más qubits)")
+                        help="Dimension de embeddings Word2Vec (4-8-16, mas grande = mas qubits)")
+    parser.add_argument("--max-tokens", type=int, default=None,
+                        help="Maximo de tokens por review (se redondea a potencia de 2)")
+    parser.add_argument("--max-tokens-mode", choices=["max", "mean"], default=None,
+                        help="Modo automatico: 'max' = review mas largo, "
+                             "'mean' = promedio. Redondea a potencia de 2.")
     args = parser.parse_args()
 
     cfg = Config(
@@ -76,31 +84,28 @@ def main():
         cfg.patience = args.patience
     if args.l_kernel is not None:
         cfg.l_kernel = args.l_kernel
-    cfg.max_tokens = 100
-    # n_qubits_data dinámico según v_word2vec * max_tokens
-    cfg.n_qubits_data = _compute_n_qubits(cfg.max_tokens, cfg.v_word2vec)
+
+    # Resolver max_tokens: prioridad a valor explicito > modo > default
+    if args.max_tokens is not None:
+        cfg.max_tokens = _round_to_power_of_two(args.max_tokens)
+        cfg._max_tokens_mode = "explicit"
+    elif args.max_tokens_mode is not None:
+        cfg._max_tokens_mode = args.max_tokens_mode
+        cfg.max_tokens = 0  # placeholder, se computa tras cargar datos
+    else:
+        cfg.max_tokens = MAX_TOKENS_IMDB
+        cfg._max_tokens_mode = "default"
+
+    # n_qubits_data se recalcula tras resolver max_tokens
+    if cfg.max_tokens > 0:
+        cfg.n_qubits_data = _compute_n_qubits(cfg.max_tokens, cfg.v_word2vec)
+    else:
+        cfg.n_qubits_data = 0  # placeholder
 
     np.random.seed(cfg.seed)
 
     print("=" * 60)
     print("SASQuaTCh — Entrenamiento con IMDb")
-    print("=" * 60)
-    print(f"  Épocas:          {cfg.epochs}")
-    print(f"  Learning rate:    {cfg.lr}")
-    print(f"  Batch size:       {cfg.batch_size}")
-    print(f"  Diff method:      {cfg.diff_method}")
-    print(f"  Word2Vec dim:     {cfg.v_word2vec}")
-    print(f"  Capas kernel:     {cfg.l_kernel}")
-    print(f"  Kernel type:      {cfg.kernel_type}")
-    print(f"  Init scale:       {cfg.init_scale}")
-    print(f"  Grad clip:        {cfg.grad_clip}")
-    print(f"  Patience:         {cfg.patience}")
-    print(f"  Qubits datos:     {cfg.n_qubits_data}")
-    print(f"  Qubits totales:   {cfg.n_total_qubits}")
-    print(f"  Max features:     {cfg.max_features}")
-    print(f"  Parámetros:       {cfg.total_params}")
-    if cfg.subsample:
-        print(f"  Subsample:       {cfg.subsample}")
     print("=" * 60)
 
     # Preparar datos
@@ -114,7 +119,47 @@ def main():
     )
     print(f"  Train: {len(train_items)}, Dev: {len(dev_items)}, Test: {len(test_items)}")
 
-    # Word2Vec: cargar con la dimensión correcta o entrenar uno nuevo
+    # Resolver modos automaticos de max_tokens (necesitan train_items cargados)
+    if cfg._max_tokens_mode in ("max", "mean"):
+        pow2, stats = compute_token_statistics(train_items, mode=cfg._max_tokens_mode)
+        print(f"\n  Estadisticas de tokens (train):")
+        print(f"    max={stats['max']}, min={stats['min']}, "
+              f"mean={stats['mean']:.1f}, median={stats['median']:.0f}")
+        print(f"  Modo '{cfg._max_tokens_mode}': raw={stats['max_tokens_raw']} "
+              f"-> pow2={pow2}")
+        if pow2 > 512:
+            respuesta = input(
+                f"  [WARNING] max_tokens={pow2} es >512. Esto requiere "
+                f"{_compute_n_qubits(pow2, cfg.v_word2vec)} qubits de datos. "
+                f"Continuar? [s/N]: "
+            ).strip().lower()
+            if respuesta != "s":
+                print("Abortado por el usuario.")
+                sys.exit(0)
+        cfg.max_tokens = pow2
+        cfg.n_qubits_data = _compute_n_qubits(cfg.max_tokens, cfg.v_word2vec)
+
+    # Mostrar configuracion final
+    print(f"\n  Epocas:          {cfg.epochs}")
+    print(f"  Learning rate:    {cfg.lr}")
+    print(f"  Batch size:       {cfg.batch_size}")
+    print(f"  Diff method:      {cfg.diff_method}")
+    print(f"  Word2Vec dim:     {cfg.v_word2vec}")
+    print(f"  Max tokens:       {cfg.max_tokens}")
+    print(f"  Capas kernel:     {cfg.l_kernel}")
+    print(f"  Kernel type:      {cfg.kernel_type}")
+    print(f"  Init scale:       {cfg.init_scale}")
+    print(f"  Grad clip:        {cfg.grad_clip}")
+    print(f"  Patience:         {cfg.patience}")
+    print(f"  Qubits datos:     {cfg.n_qubits_data}")
+    print(f"  Qubits totales:   {cfg.n_total_qubits}")
+    print(f"  Max features:     {cfg.max_features}")
+    print(f"  Parametros:       {cfg.total_params}")
+    if cfg.subsample:
+        print(f"  Subsample:       {cfg.subsample}")
+    print("=" * 60)
+
+    # Word2Vec: cargar con la dimension correcta o entrenar uno nuevo
     w2v_path = os.path.join(cfg.word2vec_dir, f"imdb_word2vec_v{cfg.v_word2vec}.model")
     if os.path.exists(w2v_path):
         print(f"Cargando Word2Vec desde: {w2v_path}")
@@ -135,13 +180,13 @@ def main():
     cache_dir = os.path.join(cfg.circuits_dir, "imdb")
     os.makedirs(cache_dir, exist_ok=True)
 
-    # Caché con versión de v_word2vec para invalidación automática
-    # al cambiar la dimensión de embeddings
+    # Cache con version de v_word2vec y max_tokens para invalidacion automatica
     v_suffix = f"_v{cfg.v_word2vec}"
+    mt_suffix = f"_mt{cfg.max_tokens}"
     subsample_suffix = f"_sub{cfg.subsample}" if cfg.subsample else ""
-    cache_train = os.path.join(cache_dir, f"train{v_suffix}{subsample_suffix}.pkl")
-    cache_dev   = os.path.join(cache_dir, f"dev{v_suffix}{subsample_suffix}.pkl")
-    cache_test  = os.path.join(cache_dir, f"test{v_suffix}{subsample_suffix}.pkl")
+    cache_train = os.path.join(cache_dir, f"train{v_suffix}{mt_suffix}{subsample_suffix}.pkl")
+    cache_dev   = os.path.join(cache_dir, f"dev{v_suffix}{mt_suffix}{subsample_suffix}.pkl")
+    cache_test  = os.path.join(cache_dir, f"test{v_suffix}{mt_suffix}{subsample_suffix}.pkl")
 
     train_f, train_l = prepare_dataset(
         "train", w2v_model, cfg.max_tokens, cfg.max_features,

@@ -298,3 +298,53 @@ def prepare_dataset(
         print(f"Features guardados en caché: {cache_path}")
 
     return features, labels
+
+
+# ──────────────────────────────────────────────
+#  Estadísticas de tokens
+# ──────────────────────────────────────────────
+
+
+def compute_token_statistics(
+    items: list[tuple[int, str]],
+    mode: str = "max",
+) -> tuple[int, dict]:
+    """Calcula estadísticas de tokens de un conjunto de items y devuelve
+    el valor de ``max_tokens`` redondeado a la siguiente potencia de 2.
+
+    Args:
+        items: Lista de ``(label, text)``.
+        mode:
+            - ``'max'``:  usa el máximo de tokens entre todos los items.
+            - ``'mean'``: usa la media de tokens (redondeada al alza).
+
+    Returns:
+        ``(max_tokens_pow2, stats_dict)`` donde ``stats_dict`` contiene
+        las estadísticas detalladas: max, min, mean, median, std, n_reviews,
+        mode, max_tokens_raw y max_tokens_pow2.
+    """
+    from config import _round_to_power_of_two
+
+    token_counts = np.array([len(tokenize(text)) for _, text in items])
+    stats: dict = {
+        "max": int(token_counts.max()),
+        "min": int(token_counts.min()),
+        "mean": float(token_counts.mean()),
+        "median": float(np.median(token_counts)),
+        "std": float(token_counts.std()),
+        "n_reviews": len(items),
+    }
+
+    if mode == "max":
+        raw = stats["max"]
+    elif mode == "mean":
+        raw = int(np.ceil(stats["mean"]))
+    else:
+        raise ValueError(f"Modo desconocido: '{mode}'. Opciones: 'max', 'mean'.")
+
+    pow2 = _round_to_power_of_two(raw)
+    stats["mode"] = mode
+    stats["max_tokens_raw"] = raw
+    stats["max_tokens_pow2"] = pow2
+
+    return pow2, stats

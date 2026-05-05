@@ -2,13 +2,13 @@
 Punto de entrada principal para el entrenamiento del modelo SASQuaTCh.
 
 Modo interactivo (por defecto):
-  - Pregunta al usuario los parámetros clave
+  - Pregunta al usuario los parametros clave
   - Prepara los datos (Word2Vec + amplitude encoding)
   - Ejecuta el entrenamiento
 
 Modo CLI:
-  - Usa argparse para todos los parámetros
-  - Útil para ejecuciones automatizadas / scripts
+  - Usa argparse para todos los parametros
+  - Util para ejecuciones automatizadas / scripts
 """
 
 from __future__ import annotations
@@ -18,7 +18,13 @@ import sys
 
 import numpy as np
 
-from config import Config, _compute_n_qubits
+from config import (
+    Config,
+    _compute_n_qubits,
+    _round_to_power_of_two,
+    MAX_TOKENS_IMDB,
+    MAX_TOKENS_MC,
+)
 from data_utils import (
     load_mc,
     load_imdb,
@@ -26,18 +32,46 @@ from data_utils import (
     train_word2vec,
     load_word2vec,
     prepare_dataset,
+    compute_token_statistics,
 )
 from train_model import run_training
 from utils import circuit_metrics, save_circuit_metrics
 
 
 # ──────────────────────────────────────────────
-#  Configuración interactiva
+#  Configuracion interactiva
 # ──────────────────────────────────────────────
 
 
+def _resolve_max_tokens_interactive(cfg: Config) -> None:
+    """Pregunta al usuario el modo de max_tokens y lo resuelve.
+
+    Modifica ``cfg.max_tokens``, ``cfg._max_tokens_mode`` y
+    ``cfg.n_qubits_data`` in-place.
+    """
+    print("\nModos de max_tokens:")
+    print("  [valor]  Numero exacto de tokens (se redondea a potencia de 2)")
+    print("  [max]    Usar el review mas largo del dataset")
+    print("  [mean]   Usar el promedio de tokens")
+    default_str = str(MAX_TOKENS_IMDB if cfg.dataset == "imdb" else MAX_TOKENS_MC)
+    mt_input = input(f"max_tokens (default: {default_str}): ").strip().lower()
+
+    if mt_input == "max" or mt_input == "mean":
+        cfg._max_tokens_mode = mt_input
+        cfg.max_tokens = 0  # placeholder, se computa tras cargar datos
+    elif mt_input.isdigit():
+        cfg.max_tokens = _round_to_power_of_two(int(mt_input))
+        cfg._max_tokens_mode = "explicit"
+    else:
+        cfg.max_tokens = int(default_str)
+        cfg._max_tokens_mode = "default"
+
+    if cfg.max_tokens > 0:
+        cfg.n_qubits_data = _compute_n_qubits(cfg.max_tokens, cfg.v_word2vec)
+
+
 def _ask_config() -> Config:
-    """Solicita al usuario los parámetros de configuración.
+    """Solicita al usuario los parametros de configuracion.
 
     Returns:
         Config con los valores seleccionados.
@@ -45,26 +79,29 @@ def _ask_config() -> Config:
     cfg = Config()
 
     print("=" * 60)
-    print("Configuración interactiva de SASQuaTCh")
+    print("Configuracion interactiva de SASQuaTCh")
     print("=" * 60)
 
     # Dataset
     ds = input("Dataset [mc/imdb] (default: mc): ").strip().lower()
     if ds in ("imdb", "i"):
         cfg.dataset = "imdb"
-        cfg.max_tokens = 100
     else:
         cfg.dataset = "mc"
-        cfg.max_tokens = 17
 
-    # Qubits
-    n_q_str = input(
-        f"Número de qubits de datos (default: {_compute_n_qubits(cfg.max_tokens, cfg.v_word2vec)}): "
-    ).strip()
-    if n_q_str:
-        cfg.n_qubits_data = int(n_q_str)
-    else:
-        cfg.n_qubits_data = _compute_n_qubits(cfg.max_tokens, cfg.v_word2vec)
+    # Max tokens
+    _resolve_max_tokens_interactive(cfg)
+
+    # Qubits (solo si ya tenemos max_tokens resuelto)
+    if cfg.max_tokens > 0:
+        default_n = _compute_n_qubits(cfg.max_tokens, cfg.v_word2vec)
+        n_q_str = input(
+            f"Numero de qubits de datos (default: {default_n}): "
+        ).strip()
+        if n_q_str:
+            cfg.n_qubits_data = int(n_q_str)
+        else:
+            cfg.n_qubits_data = default_n
 
     # Kernel layers
     l_str = input(f"Capas del kernel ansatz (default: {cfg.l_kernel}): ").strip()
@@ -82,7 +119,7 @@ def _ask_config() -> Config:
         cfg.batch_size = int(bs_str)
 
     # Epochs
-    ep_str = input(f"Épocas máximas (default: {cfg.epochs}): ").strip()
+    ep_str = input(f"Epocas maximas (default: {cfg.epochs}): ").strip()
     if ep_str:
         cfg.epochs = int(ep_str)
 
@@ -92,7 +129,7 @@ def _ask_config() -> Config:
         cfg.patience = int(pat_str)
 
     # Diff method
-    diff = input("Método de diferenciación [backprop/parameter-shift/best] (default: best): ").strip()
+    diff = input("Metodo de diferenciacion [backprop/parameter-shift/best] (default: best): ").strip()
     if diff in ("parameter-shift", "ps"):
         cfg.diff_method = "parameter-shift"
     elif diff in ("best", "b"):
@@ -100,7 +137,7 @@ def _ask_config() -> Config:
 
     # Subsample (IMDb)
     if cfg.dataset == "imdb":
-        sub_str = input("Subsample (número de muestras train, default: todas): ").strip()
+        sub_str = input("Subsample (numero de muestras train, default: todas): ").strip()
         if sub_str:
             cfg.subsample = int(sub_str)
 
@@ -127,8 +164,37 @@ def _ask_config() -> Config:
 
 
 # ──────────────────────────────────────────────
-#  Preparación de datos
+#  Preparacion de datos
 # ──────────────────────────────────────────────
+
+
+def _resolve_max_tokens_from_data(cfg: Config, train_items: list) -> None:
+    """Resuelve modos automaticos de max_tokens que requieren los datos cargados.
+
+    Modifica ``cfg.max_tokens``, ``cfg.n_qubits_data`` y ``cfg._max_tokens_mode``
+    in-place si ``cfg._max_tokens_mode`` es 'max' o 'mean'.
+    """
+    if cfg._max_tokens_mode not in ("max", "mean"):
+        return
+
+    pow2, stats = compute_token_statistics(train_items, mode=cfg._max_tokens_mode)
+    print(f"\n  Estadisticas de tokens (train):")
+    print(f"    max={stats['max']}, min={stats['min']}, "
+          f"mean={stats['mean']:.1f}, median={stats['median']:.0f}")
+    print(f"  Modo '{cfg._max_tokens_mode}': raw={stats['max_tokens_raw']} "
+          f"-> pow2={pow2}")
+    if pow2 > 512:
+        respuesta = input(
+            f"  [WARNING] max_tokens={pow2} es >512. Esto requiere "
+            f"{_compute_n_qubits(pow2, cfg.v_word2vec)} qubits de datos. "
+            f"Continuar? [s/N]: "
+        ).strip().lower()
+        if respuesta != "s":
+            print("Abortado por el usuario.")
+            sys.exit(0)
+    cfg.max_tokens = pow2
+    cfg._max_tokens_mode = "auto_resolved"
+    cfg.n_qubits_data = _compute_n_qubits(cfg.max_tokens, cfg.v_word2vec)
 
 
 def _prepare_data(cfg: Config):
@@ -159,6 +225,9 @@ def _prepare_data(cfg: Config):
     print(f"Dev items:   {len(dev_items)}")
     print(f"Test items:  {len(test_items)}")
 
+    # Resolver max_tokens si depende de los datos (modo 'max' o 'mean')
+    _resolve_max_tokens_from_data(cfg, train_items)
+
     # ── Tokenizar para Word2Vec ──
     print("Tokenizando textos...")
     all_sentences = [
@@ -186,25 +255,25 @@ def _prepare_data(cfg: Config):
     cache_dir = os.path.join(cfg.circuits_dir, cfg.dataset)
     os.makedirs(cache_dir, exist_ok=True)
 
-    # Incluir subsample en el nombre del caché para que cada
-    # configuración tenga su propia caché.
+    # Cache con version de max_tokens para invalidacion automatica
+    mt_suffix = f"_mt{cfg.max_tokens}"
     subsample_suffix = f"_sub{cfg.subsample}" if cfg.subsample else ""
 
     print("Generando features (amplitude encoding)...")
     train_f, train_l = prepare_dataset(
         "train", w2v_model, cfg.max_tokens, cfg.max_features,
         train_items,
-        cache_path=os.path.join(cache_dir, f"train{subsample_suffix}.pkl"),
+        cache_path=os.path.join(cache_dir, f"train{mt_suffix}{subsample_suffix}.pkl"),
     )
     dev_f, dev_l = prepare_dataset(
         "dev", w2v_model, cfg.max_tokens, cfg.max_features,
         dev_items,
-        cache_path=os.path.join(cache_dir, f"dev{subsample_suffix}.pkl"),
+        cache_path=os.path.join(cache_dir, f"dev{mt_suffix}{subsample_suffix}.pkl"),
     )
     test_f, test_l = prepare_dataset(
         "test", w2v_model, cfg.max_tokens, cfg.max_features,
         test_items,
-        cache_path=os.path.join(cache_dir, f"test{subsample_suffix}.pkl"),
+        cache_path=os.path.join(cache_dir, f"test{mt_suffix}{subsample_suffix}.pkl"),
     )
 
     print(f"\nFeatures shape — train: {train_f.shape}, dev: {dev_f.shape}, test: {test_f.shape}")
@@ -225,7 +294,7 @@ def main() -> None:
             # Quitamos el flag para que argparse no se queje
             argv_clean = [a for a in sys.argv[1:] if a not in ("-i", "--interactive")]
             cfg = Config.from_args(argv_clean or None)
-            # Si no había otros argumentos, preguntamos interactivamente
+            # Si no habia otros argumentos, preguntamos interactivamente
             if not argv_clean:
                 cfg = _ask_config()
         elif len(sys.argv) > 1:
@@ -252,7 +321,7 @@ def main() -> None:
         print(f"   Resultados en: {results['results_dir']}")
 
     except Exception as e:
-        print(f"\n❌ Error: {e}", flush=True)
+        print(f"\nError: {e}", flush=True)
         import traceback
         traceback.print_exc()
         sys.exit(1)

@@ -27,8 +27,8 @@ V_WORD2VEC: int = 8
 MAX_TOKENS_MC: int = 17
 """Máximo número de tokens para el dataset MC (17 palabras únicas)."""
 
-MAX_TOKENS_IMDB: int = 100
-"""Máximo número de tokens para IMDb (truncar reseñas largas)."""
+MAX_TOKENS_IMDB: int = 128
+"""Máximo número de tokens para IMDb (potencia de 2: 128 = 2^7)."""
 
 L_KERNEL: int = 3
 """Número de capas del kernel ansatz (StronglyEntanglingLayers)."""
@@ -144,6 +144,10 @@ class Config:
     results_path: str = ""
     """Ruta completa al directorio de resultados de esta ejecución."""
 
+    # Modo de selección de max_tokens (no se guarda en JSON)
+    _max_tokens_mode: str = "default"
+    """Modo de selección de max_tokens: 'default', 'explicit', 'max' o 'mean'."""
+
     # ── propiedades derivadas ─────────────────
 
     @property
@@ -190,7 +194,11 @@ class Config:
         )
 
         parser.add_argument("--dataset", choices=["mc", "imdb"], default="mc")
-        parser.add_argument("--max-tokens", type=int, default=None)
+        parser.add_argument("--max-tokens", type=int, default=None,
+                            help="Máximo de tokens por review (se redondea a potencia de 2)")
+        parser.add_argument("--max-tokens-mode", choices=["max", "mean"], default=None,
+                            help="Modo automático: 'max' = review más largo, "
+                                 "'mean' = promedio. Redondea a potencia de 2.")
         parser.add_argument("--n-qubits-data", type=int, default=None)
         parser.add_argument("--v-word2vec", type=int, default=V_WORD2VEC,
                             help="Dimensión de embeddings Word2Vec (más grande = más qubits)")
@@ -238,11 +246,17 @@ class Config:
 
         # Ajustar max_tokens según dataset
         if args.max_tokens is not None:
-            cfg.max_tokens = args.max_tokens
+            cfg.max_tokens = _round_to_power_of_two(args.max_tokens)
+            cfg._max_tokens_mode = "explicit"
+        elif args.max_tokens_mode is not None:
+            cfg._max_tokens_mode = args.max_tokens_mode
+            cfg.max_tokens = 0  # placeholder, se computa tras cargar datos
         elif cfg.dataset == "mc":
             cfg.max_tokens = MAX_TOKENS_MC
+            cfg._max_tokens_mode = "default"
         else:
             cfg.max_tokens = MAX_TOKENS_IMDB
+            cfg._max_tokens_mode = "default"
 
         # Ajustar n_qubits_data
         if args.n_qubits_data is not None:
@@ -273,6 +287,35 @@ class Config:
 # ──────────────────────────────────────────────
 #  Funciones auxiliares
 # ──────────────────────────────────────────────
+
+
+def _next_power_of_two(n: int) -> int:
+    """Redondea un entero a la siguiente potencia de 2 (o lo devuelve si ya lo es).
+
+    Args:
+        n: Valor de entrada.
+
+    Returns:
+        La menor potencia de 2 mayor o igual a n.
+    """
+    if n <= 1:
+        return 1
+    p = 1
+    while p < n:
+        p <<= 1
+    return p
+
+
+def _round_to_power_of_two(n: int) -> int:
+    """Redondea un valor positivo a la siguiente potencia de 2, con cota inferior 1.
+
+    Args:
+        n: Valor de entrada.
+
+    Returns:
+        ``max(n, 1)`` redondeado a la siguiente potencia de 2.
+    """
+    return _next_power_of_two(max(n, 1))
 
 
 def _compute_n_qubits(max_tokens: int, v_word2vec: int) -> int:
