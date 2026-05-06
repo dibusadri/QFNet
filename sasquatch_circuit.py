@@ -30,16 +30,26 @@ import pennylane as qml
 import torch
 
 
-def _detect_backend(preferred: str = "auto") -> tuple[str, str]:
+def _detect_backend(
+    preferred: str = "auto",
+    diff_method: str = "backprop",
+) -> tuple[str, str, str]:
     """Auto-detecta el mejor backend disponible.
 
     Args:
         preferred: Backend preferido. 'auto' = el mejor disponible.
+        diff_method: Método de diferenciación deseado ('backprop' o
+            'parameter-shift'). Se ajusta automáticamente si el backend
+            no lo soporta.
 
     Returns:
-        (backend_name, info_string) donde backend_name es el nombre
-        para qml.device() e info_string describe qué se seleccionó.
+        (backend_name, info_string, effective_diff_method) donde
+        backend_name es el nombre para qml.device(), info_string
+        describe qué se seleccionó, y effective_diff_method es el
+        diff_method ajustado por compatibilidad.
     """
+    effective_dm = diff_method
+
     # ── GPU (CUDA) ──
     has_gpu = False
     try:
@@ -50,7 +60,7 @@ def _detect_backend(preferred: str = "auto") -> tuple[str, str]:
     if has_gpu or preferred == "lightning.gpu":
         try:
             importlib.import_module("pennylane_lightning_gpu")
-            return "lightning.gpu", "lightning.gpu (CUDA C++ GPU)"
+            return "lightning.gpu", "lightning.gpu (CUDA C++ GPU)", effective_dm
         except ImportError:
             if preferred == "lightning.gpu":
                 raise RuntimeError(
@@ -62,7 +72,18 @@ def _detect_backend(preferred: str = "auto") -> tuple[str, str]:
     if preferred in ("auto", "lightning.qubit"):
         try:
             importlib.import_module("pennylane_lightning")
-            return "lightning.qubit", "lightning.qubit (C++ CPU)"
+            # lightning.qubit NO soporta backprop con qml.probs():
+            # hay que usar parameter-shift.
+            if effective_dm == "backprop":
+                warnings.warn(
+                    "lightning.qubit no soporta backprop con qml.probs() → "
+                    "usando parameter-shift. "
+                    "Nota: default.qubit + backprop es ~7-20x más rápido "
+                    "que lightning.qubit + parameter-shift. "
+                    "Usa --device-backend default.qubit si prefieres backprop."
+                )
+                effective_dm = "parameter-shift"
+            return "lightning.qubit", "lightning.qubit (C++ CPU)", effective_dm
         except ImportError:
             if preferred == "lightning.qubit":
                 raise RuntimeError(
@@ -71,7 +92,7 @@ def _detect_backend(preferred: str = "auto") -> tuple[str, str]:
                 )
 
     # ── Fallback: default.qubit (Python puro) ──
-    return "default.qubit", "default.qubit (Python, lento)"
+    return "default.qubit", "default.qubit (Python, lento)", effective_dm
 
 
 class SASQuaTChCircuit:
@@ -128,9 +149,13 @@ class SASQuaTChCircuit:
         self.total_params = self.params_kernel + self.params_perceptron
 
         # ── Autodetectar backend ──
-        backend_name, backend_info = _detect_backend(device_backend)
+        backend_name, backend_info, effective_dm = _detect_backend(
+            device_backend, self.diff_method
+        )
         self._device_name = backend_name
+        self.diff_method = effective_dm  # actualizar por si se ajustó
         print(f"  Usando backend: {backend_info}")
+        print(f"  diff_method: {self.diff_method}")
 
         # Crear el dispositivo y el QNode
         self._dev = qml.device(backend_name, wires=self.n_total)
