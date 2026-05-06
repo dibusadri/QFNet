@@ -36,8 +36,14 @@ def _detect_backend(
 ) -> tuple[str, str, str]:
     """Auto-detecta el mejor backend disponible.
 
+    Prioridad en modo ``'auto'``:
+        1. ``lightning.gpu`` si hay CUDA + pennylane-lightning-gpu instalado.
+        2. ``default.qubit`` con backprop (~7-20× más rápido que
+           lightning.qubit + parameter-shift).
+        3. ``lightning.qubit`` solo si se pide explícitamente.
+
     Args:
-        preferred: Backend preferido. 'auto' = el mejor disponible.
+        preferred: Backend preferido. 'auto' = prioridad por velocidad.
         diff_method: Método de diferenciación deseado ('backprop' o
             'parameter-shift'). Se ajusta automáticamente si el backend
             no lo soporta.
@@ -67,32 +73,38 @@ def _detect_backend(
                     "lightning.gpu solicitado pero no está instalado. "
                     "Instálalo con: pip install pennylane-lightning-gpu"
                 )
+            # Si no hay GPU y era 'auto', continuar a CPU
 
-    # ── lightning.qubit (C++ CPU, ~10-100x vs default.qubit) ──
-    if preferred in ("auto", "lightning.qubit"):
+    # ── default.qubit (Python, backprop ~7-20× más rápido que
+    #    lightning.qubit + parameter-shift) ──
+    #    En modo 'auto', default.qubit + backprop es la opción más rápida.
+    if preferred == "default.qubit" or preferred == "auto":
+        return "default.qubit", "default.qubit (Python, backprop rápido)", effective_dm
+
+    # ── lightning.qubit (C++ CPU, ~10-100× más rápido que default.qubit
+    #    PARA SIMULACIÓN, pero NO soporta backprop con qml.probs()) ──
+    #    Solo se usa si el usuario lo pide explícitamente.
+    #    Al usar parameter-shift el entrenamiento se vuelve más lento que
+    #    default.qubit + backprop.
+    if preferred == "lightning.qubit":
         try:
             importlib.import_module("pennylane_lightning")
-            # lightning.qubit NO soporta backprop con qml.probs():
-            # hay que usar parameter-shift.
             if effective_dm == "backprop":
                 warnings.warn(
                     "lightning.qubit no soporta backprop con qml.probs() → "
                     "usando parameter-shift. "
-                    "Nota: default.qubit + backprop es ~7-20x más rápido "
-                    "que lightning.qubit + parameter-shift. "
-                    "Usa --device-backend default.qubit si prefieres backprop."
+                    "default.qubit + backprop es ~7-20x más rápido."
                 )
                 effective_dm = "parameter-shift"
             return "lightning.qubit", "lightning.qubit (C++ CPU)", effective_dm
         except ImportError:
-            if preferred == "lightning.qubit":
-                raise RuntimeError(
-                    "lightning.qubit solicitado pero no está instalado. "
-                    "Instálalo con: pip install pennylane-lightning"
-                )
+            raise RuntimeError(
+                "lightning.qubit solicitado pero no está instalado. "
+                "Instálalo con: pip install pennylane-lightning"
+            )
 
-    # ── Fallback: default.qubit (Python puro) ──
-    return "default.qubit", "default.qubit (Python, lento)", effective_dm
+    # ── Fallback (no debería llegar aquí) ──
+    return "default.qubit", "default.qubit (Python, backprop rápido)", effective_dm
 
 
 class SASQuaTChCircuit:
