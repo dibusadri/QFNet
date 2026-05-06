@@ -9,7 +9,8 @@ REM con circuitos de 10+ qubits.
 cd /d "%~dp0"
 
 REM Detectar que Python usar: .venv local o conda TFM_2
-set PYTHON=C:\Users\alareo\AppData\Local\anaconda3\envs\TFM_2\python.exe
+REM Usar .venv local si existe; si no, usar python del PATH (conda TFM_2)
+set PYTHON=python
 if exist ".venv\Scripts\python.exe" (
     .venv\Scripts\python.exe --version >nul 2>&1
     if not errorlevel 1 set PYTHON=.venv\Scripts\python.exe
