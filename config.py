@@ -73,6 +73,10 @@ SCHEDULER_PATIENCE: int = 5
 DIFF_METHOD: str = "best"
 """Método de diferenciación de PennyLane: 'backprop', 'parameter-shift' o 'best'."""
 
+DEVICE_BACKEND: str = "auto"
+"""Backend de dispositivo PennyLane: 'auto' (mejor disponible), 'lightning.gpu',
+'lightning.qubit' (C++ CPU, ~10-100x) o 'default.qubit' (Python puro)."""
+
 # El directorio base del proyecto SASQuaTCh (donde está este archivo)
 _PROJECT_DIR: str = os.path.dirname(os.path.abspath(__file__))
 
@@ -120,6 +124,7 @@ class Config:
     l_kernel: int = L_KERNEL
     kernel_type: str = KERNEL_TYPE
     init_scale: float = INIT_SCALE
+    device_backend: str = DEVICE_BACKEND
 
     # Entrenamiento
     lr: float = LR
@@ -211,6 +216,10 @@ class Config:
                             help="Escala de init near-identity (0.01-0.1 mitiga barren plateau)")
         parser.add_argument("--grad-clip", type=float, default=None,
                             help="Gradient clipping max norm (None = sin clipping)")
+        parser.add_argument("--device-backend",
+                            choices=["auto", "lightning.gpu", "lightning.qubit", "default.qubit"],
+                            default=DEVICE_BACKEND,
+                            help="Backend de simulación (auto=mejor disponible)")
         parser.add_argument("--lr", type=float, default=LR)
         parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
         parser.add_argument("--epochs", type=int, default=EPOCHS)
@@ -234,6 +243,7 @@ class Config:
             kernel_type=args.kernel_type,
             init_scale=args.init_scale,
             grad_clip=args.grad_clip,
+            device_backend=args.device_backend,
             lr=args.lr,
             batch_size=args.batch_size,
             epochs=args.epochs,

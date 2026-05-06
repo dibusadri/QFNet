@@ -336,6 +336,7 @@ def run_training(
         l_kernel=config.l_kernel,
         kernel_type=config.kernel_type,
         diff_method=config.diff_method,
+        device_backend=config.device_backend,
     )
     print(f"  {circuit}")
     print(f"  Total params: {circuit.total_params}")

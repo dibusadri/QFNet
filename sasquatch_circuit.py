@@ -22,9 +22,56 @@ Tipos de kernel ansatz:
 
 from __future__ import annotations
 
+import importlib
+import warnings
+
 import numpy as np
 import pennylane as qml
 import torch
+
+
+def _detect_backend(preferred: str = "auto") -> tuple[str, str]:
+    """Auto-detecta el mejor backend disponible.
+
+    Args:
+        preferred: Backend preferido. 'auto' = el mejor disponible.
+
+    Returns:
+        (backend_name, info_string) donde backend_name es el nombre
+        para qml.device() e info_string describe qué se seleccionó.
+    """
+    # ── GPU (CUDA) ──
+    has_gpu = False
+    try:
+        has_gpu = torch.cuda.is_available()
+    except Exception:
+        pass
+
+    if has_gpu or preferred == "lightning.gpu":
+        try:
+            importlib.import_module("pennylane_lightning_gpu")
+            return "lightning.gpu", "lightning.gpu (CUDA C++ GPU)"
+        except ImportError:
+            if preferred == "lightning.gpu":
+                raise RuntimeError(
+                    "lightning.gpu solicitado pero no está instalado. "
+                    "Instálalo con: pip install pennylane-lightning-gpu"
+                )
+
+    # ── lightning.qubit (C++ CPU, ~10-100x vs default.qubit) ──
+    if preferred in ("auto", "lightning.qubit"):
+        try:
+            importlib.import_module("pennylane_lightning")
+            return "lightning.qubit", "lightning.qubit (C++ CPU)"
+        except ImportError:
+            if preferred == "lightning.qubit":
+                raise RuntimeError(
+                    "lightning.qubit solicitado pero no está instalado. "
+                    "Instálalo con: pip install pennylane-lightning"
+                )
+
+    # ── Fallback: default.qubit (Python puro) ──
+    return "default.qubit", "default.qubit (Python, lento)"
 
 
 class SASQuaTChCircuit:
@@ -58,6 +105,7 @@ class SASQuaTChCircuit:
         l_kernel: int = 3,
         kernel_type: str = "strongly_entangling",
         diff_method: str = "backprop",
+        device_backend: str = "auto",
     ) -> None:
         if kernel_type not in self.KERNEL_REGISTRY:
             raise ValueError(
@@ -69,6 +117,7 @@ class SASQuaTChCircuit:
         self.l_kernel = l_kernel
         self.kernel_type = kernel_type
         self.diff_method = diff_method
+        self.device_backend = device_backend
 
         self.ancilla_wire = n_data_qubits  # el último wire
 
@@ -78,8 +127,13 @@ class SASQuaTChCircuit:
         self.params_perceptron = 4 * n_data_qubits
         self.total_params = self.params_kernel + self.params_perceptron
 
+        # ── Autodetectar backend ──
+        backend_name, backend_info = _detect_backend(device_backend)
+        self._device_name = backend_name
+        print(f"  Usando backend: {backend_info}")
+
         # Crear el dispositivo y el QNode
-        self._dev = qml.device("default.qubit", wires=self.n_total)
+        self._dev = qml.device(backend_name, wires=self.n_total)
         self._qnode = qml.QNode(
             self._circuit,
             self._dev,
@@ -167,6 +221,7 @@ class SASQuaTChCircuit:
             f"n_total={self.n_total}, "
             f"l_kernel={self.l_kernel}, "
             f"kernel_type={self.kernel_type}, "
+            f"device={self._device_name}, "
             f"params_kernel={self.params_kernel}, "
             f"params_perceptron={self.params_perceptron}, "
             f"total_params={self.total_params})"

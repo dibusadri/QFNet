@@ -66,6 +66,11 @@ def main():
     parser.add_argument("--max-tokens-mode", choices=["max", "mean"], default=None,
                         help="Modo automatico: 'max' = review mas largo, "
                              "'mean' = promedio. Redondea a potencia de 2.")
+    parser.add_argument("--device-backend",
+                        choices=["auto", "lightning.gpu", "lightning.qubit", "default.qubit"],
+                        default="auto",
+                        help="Backend de simulacion (auto=mejor disponible, "
+                             "lightning.qubit ~10-100x mas rapido)")
     args = parser.parse_args()
 
     cfg = Config(
@@ -79,6 +84,7 @@ def main():
         kernel_type=args.kernel_type,
         init_scale=args.init_scale,
         grad_clip=args.grad_clip,
+        device_backend=args.device_backend,
     )
     if args.patience is not None:
         cfg.patience = args.patience
