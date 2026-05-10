@@ -1,0 +1,31 @@
+# SASQuaTCh / Quantum FNet — Requisitos pip
+# Instalación: pip install -r requirements.txt
+#
+# Para PyTorch con GPU (CUDA 11.8), instalar manualmente antes:
+#   pip install torch==2.2.2 --index-url https://download.pytorch.org/whl/cu118
+#
+# Para PyTorch CPU (incluido abajo):
+#   pip install torch==2.2.2 --index-url https://download.pytorch.org/whl/cpu
+
+# ── Cuántico ─────────────────────────────────
+pennylane>=0.39
+
+# ── Deep Learning ─────────────────────────────
+torch>=2.2.2
+numpy<2.0
+scipy
+
+# ── Datos ─────────────────────────────────────
+datasets>=3.0
+scikit-learn>=1.4
+
+# ── NLP / Embeddings ──────────────────────────
+gensim>=4.3
+nltk>=3.9
+
+# ── Visualización / Utilidades ────────────────
+matplotlib
+tqdm
+
+# ── Testing ───────────────────────────────────
+pytest
