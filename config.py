@@ -22,7 +22,7 @@ SEED: int = 42
 """Semilla global para reproducibilidad."""
 
 V_WORD2VEC: int = 8
-"""Dimensión de los embeddings de Word2Vec (CBOW). 4→8 duplica el espacio de Hilbert."""
+"""Dimensión de los embeddings de Word2Vec (CBOW)."""
 
 MAX_TOKENS_MC: int = 17
 """Máximo número de tokens para el dataset MC (17 palabras únicas)."""
@@ -30,15 +30,16 @@ MAX_TOKENS_MC: int = 17
 MAX_TOKENS_IMDB: int = 128
 """Máximo número de tokens para IMDb (potencia de 2: 128 = 2^7)."""
 
-L_KERNEL: int = 3
+L_KERNEL: int = 7
 """Número de capas del kernel ansatz (StronglyEntanglingLayers)."""
 
 KERNEL_TYPE: str = "strongly_entangling"
 """Tipo de kernel ansatz: 'strongly_entangling' (3 rot + CNOT) o 'basic_entangling' (1 rot + CNOT)."""
 
-INIT_SCALE: float = 0.1
+INIT_SCALE: float = 0.01
 """Escala para near-identity initialization de parámetros del circuito.
-Valores pequeños (~0.01-0.1) mitigan barren plateau al empezar cerca de la identidad."""
+Valores pequeños (~0.01-0.1) mitigan barren plateau al empezar cerca de la identidad.
+0.01 recomendado para capas profundas (l_kernel >= 5)."""
 
 GRAD_CLIP: Optional[float] = None
 """Valor máximo de norma de gradiente (gradient clipping). None = sin clipping."""
@@ -52,7 +53,7 @@ BATCH_SIZE: int = 4
 EPOCHS: int = 200
 """Número máximo de épocas de entrenamiento."""
 
-PATIENCE: int = 5
+PATIENCE: int = 50
 """Paciencia para early stopping (épocas sin mejora en dev loss)."""
 
 DEV_SPLIT: float = 0.15
@@ -64,11 +65,20 @@ TEST_SPLIT: float = 0.15
 OPTIMIZER: str = "adamw"
 """Optimizador: 'adamw' o 'adam'."""
 
-SCHEDULER_FACTOR: float = 0.5
-"""Factor de reducción del scheduler ReduceLROnPlateau."""
+SCHEDULER_TYPE: str = "cosine"
+"""Tipo de scheduler: 'plateau' (ReduceLROnPlateau) o 'cosine' (CosineAnnealingWarmRestarts)."""
 
-SCHEDULER_PATIENCE: int = 5
-"""Paciencia del scheduler (épocas sin mejora para reducir LR)."""
+SCHEDULER_FACTOR: float = 0.5
+"""Factor de reducción del scheduler (ReduceLROnPlateau) o eta_min relativo (cosine)."""
+
+SCHEDULER_PATIENCE: int = 10
+"""Paciencia del scheduler (épocas sin mejora para reducir LR, solo plateau)."""
+
+T_0: int = 20
+"""T_0 para CosineAnnealingWarmRestarts: épocas del primer ciclo."""
+
+T_MULT: int = 2
+"""T_mult para CosineAnnealingWarmRestarts: factor multiplicativo por ciclo."""
 
 DIFF_METHOD: str = "best"
 """Método de diferenciación de PennyLane: 'backprop', 'parameter-shift' o 'best'."""
@@ -76,6 +86,10 @@ DIFF_METHOD: str = "best"
 DEVICE_BACKEND: str = "auto"
 """Backend de dispositivo PennyLane: 'auto' (mejor disponible), 'lightning.gpu',
 'lightning.qubit' (C++ CPU, ~10-100x) o 'default.qubit' (Python puro)."""
+
+CIRCUIT_TYPE: str = "quantum_fnet"
+"""Tipo de circuito: 'sasquatch' (QFT + IQFT, paper original) o
+'quantum_fnet' (QFT sin IQFT, siguiendo intuicion de FNet clasico)."""
 
 # El directorio base del proyecto SASQuaTCh (donde está este archivo)
 _PROJECT_DIR: str = os.path.dirname(os.path.abspath(__file__))
@@ -125,6 +139,7 @@ class Config:
     kernel_type: str = KERNEL_TYPE
     init_scale: float = INIT_SCALE
     device_backend: str = DEVICE_BACKEND
+    circuit_type: str = CIRCUIT_TYPE
 
     # Entrenamiento
     lr: float = LR
@@ -132,8 +147,11 @@ class Config:
     epochs: int = EPOCHS
     patience: int = PATIENCE
     optimizer: str = OPTIMIZER
+    scheduler_type: str = SCHEDULER_TYPE
     scheduler_factor: float = SCHEDULER_FACTOR
     scheduler_patience: int = SCHEDULER_PATIENCE
+    T_0: int = T_0
+    T_mult: int = T_MULT
     diff_method: str = DIFF_METHOD
     grad_clip: Optional[float] = GRAD_CLIP
 
@@ -220,6 +238,10 @@ class Config:
                             choices=["auto", "lightning.gpu", "lightning.qubit", "default.qubit"],
                             default=DEVICE_BACKEND,
                             help="Backend de simulación (auto=mejor disponible)")
+        parser.add_argument("--circuit-type",
+                            choices=["sasquatch", "quantum_fnet"],
+                            default=CIRCUIT_TYPE,
+                            help="Tipo de circuito: sasquatch (QFT+IQFT) o quantum_fnet (QFT sin IQFT)")
         parser.add_argument("--lr", type=float, default=LR)
         parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
         parser.add_argument("--epochs", type=int, default=EPOCHS)
@@ -230,6 +252,15 @@ class Config:
         parser.add_argument("--subsample", type=int, default=None)
         parser.add_argument("--dev-split", type=float, default=DEV_SPLIT)
         parser.add_argument("--test-split", type=float, default=TEST_SPLIT)
+        parser.add_argument("--scheduler", choices=["plateau", "cosine"],
+                            default=SCHEDULER_TYPE,
+                            help="Tipo de scheduler: plateau o cosine")
+        parser.add_argument("--T-0", type=int, default=T_0,
+                            help="T_0 para CosineAnnealingWarmRestarts")
+        parser.add_argument("--T-mult", type=int, default=T_MULT,
+                            help="T_mult para CosineAnnealingWarmRestarts")
+        parser.add_argument("--scheduler-patience", type=int, default=SCHEDULER_PATIENCE,
+                            help="Paciencia del scheduler ReduceLROnPlateau")
         parser.add_argument("--interactive", "-i", action="store_true",
                             help="Forzar modo interactivo aunque se pasen argumentos CLI")
 
@@ -244,10 +275,16 @@ class Config:
             init_scale=args.init_scale,
             grad_clip=args.grad_clip,
             device_backend=args.device_backend,
+            circuit_type=args.circuit_type,
             lr=args.lr,
             batch_size=args.batch_size,
             epochs=args.epochs,
             patience=args.patience,
+            scheduler_type=args.scheduler,
+            scheduler_factor=SCHEDULER_FACTOR,
+            scheduler_patience=args.scheduler_patience,
+            T_0=args.T_0,
+            T_mult=args.T_mult,
             diff_method=args.diff_method,
             subsample=args.subsample,
             dev_split=args.dev_split,

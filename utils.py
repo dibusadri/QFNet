@@ -264,6 +264,7 @@ def plot_curves(
     history: dict,
     test_acc: float,
     results_dir: str,
+    circuit_type: str = "sasquatch",
 ) -> str:
     """Genera y guarda gráficas de pérdida y accuracy en formato 2×2.
 
@@ -274,6 +275,7 @@ def plot_curves(
         history: Diccionario con 'train_loss', 'dev_loss', 'train_acc', 'dev_acc'.
         test_acc: Accuracy final en test.
         results_dir: Directorio de resultados.
+        circuit_type: Tipo de circuito ('sasquatch' o 'quantum_fnet') para el título.
 
     Returns:
         Ruta a la imagen generada.
@@ -286,8 +288,9 @@ def plot_curves(
     colors = iter(plt.rcParams["axes.prop_cycle"].by_key()["color"])
 
     # Título general con test accuracy
+    model_name = "Quantum FNet" if circuit_type == "quantum_fnet" else "SASQuaTCh"
     fig.suptitle(
-        f"SASQuaTCh Training — Test Acc: {test_acc:.2%}",
+        f"{model_name} Training — Test Acc: {test_acc:.2%}",
         fontsize=13, fontweight="bold",
     )
 

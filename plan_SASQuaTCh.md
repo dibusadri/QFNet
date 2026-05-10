@@ -13,17 +13,17 @@ Entrenar un modelo cuántico-variacional de lenguaje para clasificación binaria
 | Aspecto | Decisión | Justificación |
 |---------|----------|---------------|
 | Librería cuántica | **PennyLane** v0.39+ | Ambos papers (SASQuaTCh, QSAN) usan PennyLane. El código existente (DisCoCirc) ya usa PennyLane vía lambeq. Integración nativa con PyTorch mediante `TorchLayer`. |
-| Backend | `default.qubit` (CPU) | Simulación en CPU. Compatible con diferenciación automática vía backpropagation. |
-| Diferenciación | `diff_method="backprop"` (intento principal), fallback a `"parameter-shift"` | Backprop es ~10× más rápido que parameter-shift en CPU para circuitos de ~20 qubits. |
-| Integración DL | **PyTorch** via `qml.qnn.TorchLayer` | Permite usar AdamW, schedulers, early stopping (mismo patrón que [`DisCoCirc/train_model.py`](../DisCoCirc/train_model.py)). |
+| Backend | **Autodetección**: `lightning.gpu` → `default.qubit` (backprop) → `lightning.qubit` (explícito) | El sistema detecta automáticamente el mejor backend disponible. `default.qubit` es el predeterminado real por ser el único que soporta backpropagation (~7-20× más rápido). |
+| Diferenciación | `diff_method="backprop"` con autodetección | `default.qubit` + backprop es ~7-20× más rápido que parameter-shift. Si se usa `lightning.gpu` o `lightning.qubit`, se fuerza `parameter-shift` automáticamente. |
+| Integración DL | **PyTorch** via `qml.qnn.TorchLayer` | Permite usar AdamW, CosineAnnealingWarmRestarts, early stopping (mismo patrón que [`DisCoCirc/train_model.py`](../DisCoCirc/train_model.py)). |
 
 ### 2.2 Word Embeddings: **Word2Vec CBOW ad-hoc (gensim)**
 
 | Aspecto | Decisión | Justificación |
 |---------|----------|---------------|
 | Modelo | **CBOW** (Continuous Bag-of-Words) | El paper QSAN usa CBOW para MC. CBOW es más rápido que Skip-gram en corpus pequeños. |
-| Dimensión | **V = 4** (fijo) | Seleccionado por el usuario. Coincide con el paper QSAN que usa vectores 4-d. |
-| Entrenamiento | **Ad-hoc** (sobre el corpus de cada dataset) | MC tiene solo 17 palabras únicas → ad-hoc es trivial. IMDb tiene ~100k vocabulario → entrenar CBOW sobre el corpus IMDb lleva ~2 min en CPU. |
+| Dimensión | **V = 8** (default, configurable con `--v-word2vec`) | Aumentado de 4 a 8 para IMDb. Mayor dimensionalidad captura mejor la semántica, a costa de más qubits. El paper QSAN usa V=4 para MC. |
+| Entrenamiento | **Ad-hoc** (sobre el corpus de cada dataset) | MC tiene solo 17 palabras únicas → ad-hoc es trivial. IMDb tiene ~100k vocabulario → entrenar CBOW sobre el corpus IMDb lleva ~2 min en CPU. Auto-retrain si no existe modelo guardado. |
 | Librería | **gensim** `Word2Vec` | Estándar, eficiente en CPU, soporta multiprocesamiento. |
 | Normalización | **L2-norm** de cada vector antes de amplitude encoding | Necesario para que `||x||² = 1` y los amplitudes sean válidos como estado cuántico. |
 
@@ -54,25 +54,98 @@ Entrenar un modelo cuántico-variacional de lenguaje para clasificación binaria
 | **Backprop** (`default.qubit` + `diff_method="backprop"`) | ~10× más rápido en CPU; gradientes exactos | No funciona con todos los dispositivos/mediciones |
 | **Parameter-shift** | Universal; funciona con cualquier dispositivo | Lento (2 ejecuciones del circuito por parámetro por gradiente) |
 
-**Estrategia:** Intentar `backprop` primero. Si PennyLane lanza advertencia de que `qml.probs()` fuerza parameter-shift, cambiar explícitamente a parameter-shift. El plan es probar ambos y documentar cuál es más rápido.
+**Estrategia implementada:** El sistema de autodetección en [`sasquatch_circuit.py`](sasquatch_circuit.py:37) y [`quantum_fnet.py`](quantum_fnet.py) prueba `lightning.gpu` → `default.qubit` → `lightning.qubit`. Si el backend es `default.qubit`, se usa `backprop` (~7-20× más rápido). Si es `lightning.*`, se fuerza `parameter-shift`. Ver sección [2.6](#26-análisis-gpu-y-frameworks-cuánticos) para el análisis completo de GPU y frameworks.
 
 ### 2.5 Pipeline de Datos
 
 ```
 Review textual
     → Tokenización (split simple o nltk.word_tokenize)
-    → Word2Vec embedding (CBOW, V=4)
+    → Word2Vec embedding (CBOW, V=8 default, configurable)
     → Concatenación + padding/truncado a max_features = 2^N
     → Normalización L2
     → AmplitudeEncoding → estado |ψ⟩ en N qubits
-    → Circuito SASQuaTCh (QFT⊗N → U_kernel(θ) → IQFT⊗N → H[ancilla] → U_p(θ))
-    → Medición ancilla → P(|1⟩)
-    → BCE Loss + entrenamiento PyTorch
+    → Circuito (Quantum FNet o SASQuaTCh) → P(|1⟩)
+    → BCE Loss + CosineAnnealingWarmRestarts + entrenamiento PyTorch
 ```
+
+**Soporte para dos arquitecturas**: `--circuit-type quantum_fnet` (default, sin IQFT, inspirado en FNet arXiv:2105.03824) o `--circuit-type sasquatch` (original con IQFT).
+
+### 2.6 Análisis GPU y Frameworks Cuánticos
+
+#### 2.6.1 El problema: GPU + backpropagation
+
+PennyLane soporta `diff_method="backprop"` **solo** con el simulador CPU [`default.qubit`](https://docs.pennylane.ai/en/stable/code/api/pennylane.devices.default_qubit.html). Los backends GPU (`lightning.gpu`, `lightning.kokkos`) **no** soportan backpropagation:
+
+| Backend | Dispositivo | ¿Backprop? | ¿Parameter-shift? | ¿Adjoint? | ¿`qml.probs()`? |
+|---------|------------|------------|-------------------|-----------|-----------------|
+| `default.qubit` | CPU | ✅ (~7-20× más rápido) | ✅ | ✅ | ✅ |
+| `lightning.qubit` | CPU | ❌ | ✅ | ✅ | ✅ |
+| `lightning.gpu` | GPU | ❌ | ✅ | ✅ | ❌ (solo expectation values) |
+| `lightning.kokkos` | CPU/GPU | ❌ | ✅ | ❌ | ❌ |
+
+**¿Por qué GPU + parameter-shift no es más rápido?**
+
+El método parameter-shift requiere **2 × P** ejecuciones del circuito por cada paso de gradiente (donde P = parámetros entrenables). Para un circuito de ~200 parámetros:
+- CPU + backprop: 1 ejecución forward + 1 backward (~7-20 ejecuciones equivalentes)
+- GPU + parameter-shift: 2 × 200 = 400 ejecuciones del circuito
+
+La GPU acelera cada ejecución individual ~2-5×, pero 400 ejecuciones dominan sobre ~20 equivalentes. **Resultado**: `default.qubit` + backprop es actualmente la opción más rápida para nuestro caso de uso.
+
+#### 2.6.2 Comparativa de frameworks cuánticos
+
+| Framework | Backprop | GPU+Backprop | Integración PyTorch | `qml.probs()` | Madurez |
+|-----------|----------|-------------|---------------------|---------------|---------|
+| **PennyLane** | ✅ (default.qubit) | ❌ | ✅ Nativa (`TorchLayer`) | ✅ | Alta (v0.39+) |
+| **TorchQuantum** | ✅ (CPU) | ❌ (GPU solo inference) | ✅ Nativa | ✅ | Media (research) |
+| **TensorFlow Quantum** | ✅ (CPU) | ❌ | ❌ (solo TF/Keras) | ✅ | Alta |
+| **Qiskit Machine Learning** | ❌ (solo gradientes numéricos/param-shift) | N/A | ✅ Vía `TorchConnector` | ✅ | Alta |
+| **CUDA-Q (NVIDIA)** | ✅ (GPU, nativa) | ✅ | ❌ (API propia C++/Python) | ✅ | Emergente |
+
+**CUDA-Q** es el único framework que ofrece GPU + backprop nativo, pero:
+- No tiene integración con PyTorch para `TorchLayer` (habría que reimplementar todo el pipeline)
+- API y ecosistema menos maduros que PennyLane
+- Comunidad más pequeña, menos documentación y ejemplos
+- Migrar supondría reescribir `train_model.py`, `data_utils.py`, y el sistema de autodetección
+
+#### 2.6.3 Infraestructura de autodetección implementada
+
+El proyecto ya implementa detección automática de backend en [`sasquatch_circuit.py`](sasquatch_circuit.py:37) y [`quantum_fnet.py`](quantum_fnet.py):
+
+```
+Prioridad: lightning.gpu → default.qubit (backprop) → lightning.qubit (explícito)
+```
+
+- `lightning.gpu` se intenta primero. Si está disponible, se usa con `parameter-shift`.
+- `default.qubit` es el predeterminado real, con `backprop` (~7-20× más rápido).
+- `lightning.qubit` solo se usa si se solicita explícitamente con `--device lightning.qubit`.
+
+Esta infraestructura hace que una futura migración a GPU+backprop sea **trivial**: si PennyLane añade soporte en `lightning.gpu`, solo hay que cambiar una línea en `_detect_backend()`.
+
+#### 2.6.4 Recomendación
+
+**Permanecer con PennyLane**. Razones:
+
+1. **`default.qubit` + backprop ya es la opción más rápida** para circuitos con >50 parámetros entrenables.
+2. **Integración PyTorch nativa** vía `TorchLayer` — AdamW, schedulers, early stopping, DataLoader funcionan sin código adicional.
+3. **Migración futura trivial** — la infraestructura de autodetección ya está implementada. Cuando PennyLane o `lightning.gpu` añadan backprop, basta con actualizar la prioridad en `_detect_backend()`.
+4. **Ecosistema maduro** — documentación extensa, comunidad activa, releases frecuentes.
+5. **CUDA-Q** es prometedor pero requeriría reescribir todo el pipeline y perder la integración PyTorch.
 
 ---
 
-## 3. Arquitectura del Circuito SASQuaTCh
+## 3. Arquitectura del Circuito
+
+### 3.0 Arquitecturas disponibles
+
+El proyecto soporta dos variantes del circuito, seleccionables con `--circuit-type`:
+
+| Tipo | Archivo | Descripción |
+|------|---------|-------------|
+| **`quantum_fnet`** ⭐ (default) | [`quantum_fnet.py`](quantum_fnet.py) | Quantum FNet: QFT → Kernel → H → Perceptron → medida (**sin IQFT**). Inspirado en FNet (arXiv:2105.03824). |
+| **`sasquatch`** | [`sasquatch_circuit.py`](sasquatch_circuit.py) | SASQuaTCh original: QFT → Kernel → **IQFT** → H → Perceptron → medida. |
+
+Quantum FNet elimina ~66 puertas IQFT (ControlledPhaseShift + SWAP) y reduce la profundidad del circuito, mitigando el problema de barren plateaus. El paper FNet demostró que eliminar la transformada inversa de Fourier no degrada el rendimiento en arquitecturas transformer.
 
 ### 3.1 Diagrama de Bloques
 
@@ -243,12 +316,15 @@ SASQuaTCh/
 ├── encoding.py                   # Amplitude encoding wrapper
 ├── ansatz_kernel.py              # U_kernel (StronglyEntanglingLayers, solo data qubits)
 ├── ansatz_perceptron.py          # U_p (perceptron readout: CRX,RX,CRZ,RZ por data qubit)
-├── sasquatch_circuit.py          # Circuito SASQuaTCh completo + TorchLayer
-├── train_model.py                # Pipeline de entrenamiento
+├── sasquatch_circuit.py          # Circuito SASQuaTCh original (con IQFT) + TorchLayer
+├── quantum_fnet.py               # Circuito Quantum FNet (sin IQFT) + TorchLayer
+├── train_model.py                # Pipeline de entrenamiento (factory pattern para circuitos)
 ├── utils.py                      # Métricas, plotting, logging
 ├── main.py                       # Punto de entrada con config interactiva
+├── run_imdb.py                   # Entry point CLI para IMDb (sin interacción)
 │
 ├── plan_SASQuaTCh.md             # Este plan
+├── TODO.md                       # Notas y tareas pendientes
 ├── TFM_2-environment.yml         # Entorno conda
 ├── .gitignore
 │
@@ -256,11 +332,11 @@ SASQuaTCh/
 │   ├── mc/                       # MC dataset (3 ficheros .txt copiados de DisCoCirc)
 │   └── imdb/                     # IMDb (descargado vía datasets.load_dataset)
 │
-├── circuits/                     # Circuitos generados (pickle por split)
 ├── results/                      # Resultados de entrenamiento
 │   └── YYYYMMDD_HHMMSS_tag/      # Carpeta por ejecución
 │       ├── training_log.json
 │       ├── curves.png
+│       ├── circuit_metrics.json
 │       ├── summary.json
 │       └── model.pth
 └── word2vec/                     # Modelos Word2Vec guardados
@@ -382,20 +458,24 @@ flowchart TD
 
 | Parámetro | Valor | Notas |
 |-----------|-------|-------|
+| `CIRCUIT_TYPE` | `quantum_fnet` | Quantum FNet (sin IQFT) — default. Alternativa: `sasquatch` |
 | `SEED` | 42 | Reproducibilidad |
-| `V_WORD2VEC` | 4 | Dimensión embedding (fija) |
+| `V_WORD2VEC` | 8 | Dimensión embedding (configurable con `--v-word2vec`) |
 | `MAX_TOKENS_MC` | 17 | Suficiente para MC (máx palabras en dataset) |
-| `MAX_TOKENS_IMDB` | 100 | Truncar reseñas largas |
-| `L_KERNEL` | 3 | Capas del kernel ansatz |
+| `MAX_TOKENS_IMDB` | 128 | Truncar reseñas (potencia de 2: 128 = 2^7) |
+| `L_KERNEL` | 7 | Capas del kernel ansatz (aumentado de 3→7 para mayor expresividad) |
+| `INIT_SCALE` | 0.01 | Near-identity initialization (más agresiva para mitigar barren plateaus) |
 | `LR` | 1e-3 | Learning rate inicial |
 | `BATCH_SIZE` | 4-8 | Limitado por simulación cuántica |
 | `EPOCHS` | 200 | Con early stopping |
-| `PATIENCE` | 20 | Épocas sin mejora para parar |
+| `PATIENCE` | 50 | Épocas sin mejora para early stopping (aumentado de 20→50) |
 | `DEV_SPLIT` | 0.15 | Fracción de dev |
 | `TEST_SPLIT` | 0.15 | Fracción de test (IMDb tiene split propio) |
 | `OPTIMIZER` | AdamW | Mismo que DisCoCirc |
-| `SCHEDULER` | ReduceLROnPlateau | factor=0.5, patience=5 |
-| `DIFF_METHOD` | "backprop" | Fallback parameter-shift |
+| `SCHEDULER` | CosineAnnealingWarmRestarts (default) | T_0=20, T_mult=2, eta_min=lr×0.01. Alternativa: ReduceLROnPlateau |
+| `SCHEDULER_PATIENCE` | 10 | Solo para ReduceLROnPlateau |
+| `KERNEL_TYPE` | `strongly_entangling` | 3 rotaciones (RY,RZ,RY) + CNOT por qubit. Alternativa: `basic_entangling` |
+| `DIFF_METHOD` | Autodetección: `backprop` (default.qubit) / `parameter-shift` (lightning.*) | Ver sección 2.6 |
 
 ### 6.3 Estrategias de Optimización en CPU
 
@@ -412,20 +492,39 @@ flowchart TD
 
 ### 6.4 Early Stopping y Scheduler
 
+**Scheduler dual: CosineAnnealingWarmRestarts (default) o ReduceLROnPlateau**
+
 ```python
-# Patrón adaptado de DisCoCirc/train_model.py (líneas 322-404)
-optimizer = torch.optim.AdamW(model.parameters(), lr=config.LR)
-scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-    optimizer, mode='min', factor=0.5, patience=5, verbose=True
-)
+# Patrón implementado en train_model.py (líneas 146-286)
+optimizer = torch.optim.AdamW(model.parameters(), lr=config.lr)
+
+# Scheduler dual
+if config.scheduler_type == "cosine":
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
+        optimizer,
+        T_0=config.T_0,          # 20 épocas en el primer ciclo
+        T_mult=config.T_mult,    # ×2 cada ciclo (20, 40, 80, ...)
+        eta_min=config.lr * config.scheduler_factor,  # 1% del LR inicial
+    )
+else:
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode='min',
+        factor=config.scheduler_factor,
+        patience=config.scheduler_patience,
+    )
 
 best_dev_loss = float('inf')
 patience_counter = 0
 
-for epoch in range(config.EPOCHS):
+for epoch in range(config.epochs):
     train_loss, train_acc = train_epoch(model, train_loader, optimizer)
     dev_loss, dev_acc = evaluate(model, dev_loader)
-    scheduler.step(dev_loss)
+    
+    # Cosine no necesita dev_loss; ReduceLROnPlateau sí
+    if config.scheduler_type == "cosine":
+        scheduler.step()
+    else:
+        scheduler.step(dev_loss)
     
     if dev_loss < best_dev_loss:
         best_dev_loss = dev_loss
@@ -433,10 +532,31 @@ for epoch in range(config.EPOCHS):
         torch.save(model.state_dict(), best_model_path)
     else:
         patience_counter += 1
-        if patience_counter >= config.PATIENCE:
+        if patience_counter >= config.patience:
             print(f"Early stopping en época {epoch}")
             break
 ```
+
+**Justificación de CosineAnnealingWarmRestarts para VQAs:**
+
+El problema de barren plateaus en circuitos cuánticos variacionales profundos hace que `ReduceLROnPlateau` sea contraproducente: cuando el gradiente se anula por la geometría del paisaje de pérdida (no por estar cerca de un mínimo), reducir el LR solo empeora la situación haciendo los pasos aún más pequeños.
+
+`CosineAnnealingWarmRestarts` resetea periódicamente el LR al valor inicial, permitiendo que el optimizador dé "saltos" para escapar de mesetas. La envolvente de los ciclos (T_mult=2) asegura que los ciclos son cada vez más largos, dando más tiempo de refinamiento en etapas tardías.
+
+Ver análisis detallado en sección [2.6](#26-análisis-gpu-y-frameworks-cuánticos).
+
+### 6.5 Near-Identity Initialization
+
+Para mitigar barren plateaus en circuitos profundos (l_kernel ≥ 5):
+
+```python
+def _init_near_identity(params, scale=0.01):
+    """Inicializa parámetros cerca de la identidad (todos ~0)."""
+    with torch.no_grad():
+        params.uniform_(-scale, scale)
+```
+
+Con `init_scale=0.01`, los parámetros empiezan en [-0.01, 0.01], haciendo que las rotaciones sean casi identidad. Esto evita que el circuito empiece en una región de gradiente nulo.
 
 ---
 
@@ -518,30 +638,49 @@ datasets/imdb/
 
 ## 10. Plan de Implementación (Orden de Tareas)
 
-| # | Tarea | Archivo | Depende de |
-|---|-------|---------|------------|
-| 1 | Crear entorno conda `TFM_2` e instalar dependencias | `TFM_2-environment.yml` | — |
-| 2 | Inicializar git y `.gitignore` | `SASQuaTCh/` | — |
-| 3 | Copiar datasets MC de DisCoCirc | `datasets/mc/` | — |
-| 4 | Implementar `config.py` con todas las constantes | `config.py` | — |
-| 5 | Implementar `data_utils.py` (carga, tokenización, Word2Vec) | `data_utils.py` | 4 |
-| 6 | Implementar `encoding.py` (amplitude encoding) | `encoding.py` | 4 |
-| 7 | Implementar `ansatz_kernel.py` (StronglyEntanglingLayers, solo data qubits, 3 params/qubit/layer) | `ansatz_kernel.py` | 4 |
-| 8 | Implementar `ansatz_perceptron.py` (readout ancilla: CRX,RX,CRX,RX por data qubit) | `ansatz_perceptron.py` | 4 |
-| 9 | Implementar `sasquatch_circuit.py` (circuito completo: QFT→Kernel→IQFT→H→Perceptron→TorchLayer) | `sasquatch_circuit.py` | 4,6,7,8 |
-| 10 | Implementar `utils.py` (métricas, plotting, logging) | `utils.py` | 4 |
-| 11 | Implementar `train_model.py` (training loop con early stopping) | `train_model.py` | 4,5,9,10 |
-| 12 | Implementar `main.py` (entry point interactivo) | `main.py` | 5,9,11 |
-| 13 | Probar con MC dataset | — | 1-12 |
-| 14 | Probar con IMDb dataset (subsample) | — | 13 |
-| 15 | Ajustar hiperparámetros y documentar resultados | — | 13,14 |
+### 10.1 Tareas completadas
+
+| # | Tarea | Archivo | Estado |
+|---|-------|---------|--------|
+| 1 | Crear entorno conda `TFM_2` e instalar dependencias | `TFM_2-environment.yml` | ✅ |
+| 2 | Inicializar git y `.gitignore` | `SASQuaTCh/` | ✅ |
+| 3 | Copiar datasets MC de DisCoCirc | `datasets/mc/` | ✅ |
+| 4 | Implementar `config.py` con todas las constantes | `config.py` | ✅ |
+| 5 | Implementar `data_utils.py` (carga, tokenización, Word2Vec) | `data_utils.py` | ✅ |
+| 6 | Implementar `encoding.py` (amplitude encoding) | `encoding.py` | ✅ |
+| 7 | Implementar `ansatz_kernel.py` (StronglyEntanglingLayers) | `ansatz_kernel.py` | ✅ |
+| 8 | Implementar `ansatz_perceptron.py` (readout ancilla) | `ansatz_perceptron.py` | ✅ |
+| 9 | Implementar `sasquatch_circuit.py` (SASQuaTCh original) | `sasquatch_circuit.py` | ✅ |
+| 10 | Implementar `utils.py` (métricas, plotting, logging) | `utils.py` | ✅ |
+| 11 | Implementar `train_model.py` (training loop) | `train_model.py` | ✅ |
+| 12 | Implementar `main.py` (entry point interactivo) | `main.py` | ✅ |
+| 13 | Probar con MC dataset | — | ✅ (82-83% acc) |
+| 14 | Probar con IMDb dataset | — | ✅ (60.3% acc, última ejecución) |
+| 15 | Multibackend autodetection (GPU→CPU, backprop fallback) | `sasquatch_circuit.py` | ✅ |
+| 16 | Quantum FNet: arquitectura sin IQFT | `quantum_fnet.py` | ✅ |
+| 17 | CosineAnnealingWarmRestarts + dual scheduler | `train_model.py`, `config.py` | ✅ |
+| 18 | Near-identity initialization y defaults optimizados | `train_model.py`, `config.py` | ✅ |
+| 19 | Análisis GPU/frameworks documentado | `plan_SASQuaTCh.md` | ✅ |
+
+### 10.2 Próximas iteraciones
+
+| # | Tarea | Prioridad | Notas |
+|---|-------|-----------|-------|
+| 20 | Probar Quantum FNet con CosineAnnealingWarmRestarts | Alta | Evaluar si los cambios combinados superan 60.3% |
+| 21 | Explorar `BasicEntanglerLayers` como kernel | Media | Menos parámetros = menos barren plateau |
+| 22 | Probar `v_word2vec=4` con `max_tokens=256` | Media | Más tokens, menos dimensión |
+| 23 | Probar `init_scale` más agresivo (0.001) | Baja | Para l_kernel≥7 |
+| 24 | Explorar data re-uploading | Baja | Múltiples embeddings intercalados |
+| 25 | Migrar a `lightning.gpu` + backprop | Futura | Cuando esté disponible |
 
 ---
 
 ## 11. Referencias
 
-1. **SASQuaTCh Paper**: "Learning with SASQuaTCh: a Novel Variational Quantum Transformer Architecture with Kernel-Based Self-Attention" (2024) — [`SASQuaTCh/2024 Learning with SASQuaTCh a Novel Variational Quantum Transformer.pdf`](../SASQuaTCh/2024%20Learning%20with%20SASQuaTCh%20a%20Novel%20Variational%20Quantum%20Transformer.pdf)
-2. **QSAN Paper**: "Design of a Quantum Self-Attention Neural Network on Quantum Circuits" (2023) — [`QASN/2023 QSAN Design of a Quantum Self-Attention Neural Network on Quantum Circuits.pdf`](../QASN/2023%20QSAN%20Design%20of%20a%20Quantum%20Self-Attention%20Neural%20Network%20on%20Quantum%20Circuits.pdf)
-3. **DisCoCirc Codebase**: [`DisCoCirc/train_model.py`](../DisCoCirc/train_model.py) y [`DisCoCirc/generate_circuits.py`](../DisCoCirc/generate_circuits.py) — patrones de entrenamiento y generación de datos
-4. **PennyLane Docs**: [PennyLane QML](https://docs.pennylane.ai/)
-5. **gensim Word2Vec**: [gensim Word2Vec](https://radimrehurek.com/gensim/models/word2vec.html)
+1. **SASQuaTCh Paper**: "Learning with SASQuaTCh: a Novel Variational Quantum Transformer Architecture with Kernel-Based Self-Attention" (2024) — [`2024 Learning with SASQuaTCh a Novel Variational Quantum Transformer.pdf`](2024%20Learning%20with%20SASQuaTCh%20a%20Novel%20Variational%20Quantum%20Transformer.pdf)
+2. **FNet Paper**: "FNet: Mixing Tokens with Fourier Transforms" (arXiv:2105.03824, 2021) — Inspiración para eliminar la IQFT. Demuestra que la transformada inversa de Fourier no es necesaria para arquitecturas transformer.
+3. **QSAN Paper**: "Design of a Quantum Self-Attention Neural Network on Quantum Circuits" (2023) — [`../QASN/2023 QSAN Design of a Quantum Self-Attention Neural Network on Quantum Circuits.pdf`](../QASN/2023%20QSAN%20Design%20of%20a%20Quantum%20Self-Attention%20Neural%20Network%20on%20Quantum%20Circuits.pdf)
+4. **DisCoCirc Codebase**: [`../DisCoCirc/train_model.py`](../DisCoCirc/train_model.py) y [`../DisCoCirc/generate_circuits.py`](../DisCoCirc/generate_circuits.py) — patrones de entrenamiento y generación de datos
+5. **PennyLane Docs**: [PennyLane QML](https://docs.pennylane.ai/)
+6. **gensim Word2Vec**: [gensim Word2Vec](https://radimrehurek.com/gensim/models/word2vec.html)
+7. **CUDA-Q**: [NVIDIA CUDA-Q](https://developer.nvidia.com/cuda-q) — Único framework con GPU + backprop nativo; evaluado en sección 2.6.

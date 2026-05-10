@@ -150,7 +150,12 @@ def train_with_early_stopping(
     config: Config,
     results_dir: str,
 ) -> dict:
-    """Entrena el modelo con early stopping y ReduceLROnPlateau.
+    """Entrena el modelo con early stopping y scheduler configurable.
+
+    Soporta dos tipos de scheduler:
+      - ``'plateau'``: ReduceLROnPlateau (reduce LR cuando dev_loss se estanca).
+      - ``'cosine'``: CosineAnnealingWarmRestarts (reinicia LR periódicamente
+        para escapar de mesetas / barren plateaus). Recomendado para VQAs.
 
     Args:
         model: Modelo PyTorch.
@@ -163,12 +168,27 @@ def train_with_early_stopping(
         Historial de entrenamiento como diccionario.
     """
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.lr)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer,
-        mode="min",
-        factor=config.scheduler_factor,
-        patience=config.scheduler_patience,
-    )
+
+    # ── Scheduler ──
+    if config.scheduler_type == "cosine":
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
+            optimizer,
+            T_0=config.T_0,
+            T_mult=config.T_mult,
+            eta_min=config.lr * config.scheduler_factor,
+        )
+        print(f"  Scheduler: CosineAnnealingWarmRestarts "
+              f"(T_0={config.T_0}, T_mult={config.T_mult}, "
+              f"eta_min={config.lr * config.scheduler_factor:.2e})")
+    else:
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer,
+            mode="min",
+            factor=config.scheduler_factor,
+            patience=config.scheduler_patience,
+        )
+        print(f"  Scheduler: ReduceLROnPlateau "
+              f"(factor={config.scheduler_factor}, patience={config.scheduler_patience})")
 
     grad_clip = config.grad_clip
 
@@ -221,7 +241,10 @@ def train_with_early_stopping(
         dev_loss, dev_acc = evaluate_epoch(model, dev_loader)
 
         # ── Scheduler ──
-        scheduler.step(dev_loss)
+        if config.scheduler_type == "cosine":
+            scheduler.step()  # CosineAnnealingWarmRestarts no necesita dev_loss
+        else:
+            scheduler.step(dev_loss)
         current_lr = optimizer.param_groups[0]["lr"]
 
         # ── Log ──
@@ -330,8 +353,14 @@ def run_training(
 
     # ── Construir circuito y modelo ──
     print("=" * 60)
-    print("Construyendo circuito SASQuaTCh...")
-    circuit = SASQuaTChCircuit(
+    if config.circuit_type == "quantum_fnet":
+        from quantum_fnet import QuantumFNetCircuit
+        CircuitClass = QuantumFNetCircuit
+        print("Construyendo circuito Quantum FNet (sin IQFT)...")
+    else:
+        CircuitClass = SASQuaTChCircuit
+        print("Construyendo circuito SASQuaTCh...")
+    circuit = CircuitClass(
         n_data_qubits=config.n_qubits_data,
         l_kernel=config.l_kernel,
         kernel_type=config.kernel_type,
@@ -433,7 +462,7 @@ def run_training(
 
     # ── Guardar resultados ──
     save_training_log(history, results_dir)
-    plot_curves(history, test_acc, results_dir)
+    plot_curves(history, test_acc, results_dir, circuit_type=config.circuit_type)
     save_summary(
         history=history,
         test_acc=test_acc,

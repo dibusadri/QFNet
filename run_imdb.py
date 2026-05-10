@@ -71,6 +71,18 @@ def main():
                         default="auto",
                         help="Backend de simulacion (auto=mejor disponible, "
                              "lightning.qubit ~10-100x mas rapido)")
+    parser.add_argument("--circuit-type",
+                        choices=["sasquatch", "quantum_fnet"],
+                        default="quantum_fnet",
+                        help="Tipo de circuito: sasquatch (QFT+IQFT) o quantum_fnet (QFT sin IQFT)")
+    parser.add_argument("--scheduler",
+                        choices=["plateau", "cosine"],
+                        default="cosine",
+                        help="Scheduler: plateau (ReduceLROnPlateau) o cosine (CosineAnnealingWarmRestarts)")
+    parser.add_argument("--T-0", type=int, default=20,
+                        help="T_0 para CosineAnnealingWarmRestarts (epocas del primer ciclo)")
+    parser.add_argument("--T-mult", type=int, default=2,
+                        help="T_mult para CosineAnnealingWarmRestarts (factor multiplicativo por ciclo)")
     args = parser.parse_args()
 
     cfg = Config(
@@ -85,6 +97,10 @@ def main():
         init_scale=args.init_scale,
         grad_clip=args.grad_clip,
         device_backend=args.device_backend,
+        circuit_type=args.circuit_type,
+        scheduler_type=args.scheduler,
+        T_0=args.T_0,
+        T_mult=args.T_mult,
     )
     if args.patience is not None:
         cfg.patience = args.patience
@@ -111,7 +127,10 @@ def main():
     np.random.seed(cfg.seed)
 
     print("=" * 60)
-    print("SASQuaTCh — Entrenamiento con IMDb")
+    if args.circuit_type == "quantum_fnet":
+        print("Quantum FNet — Entrenamiento con IMDb (sin IQFT)")
+    else:
+        print("SASQuaTCh — Entrenamiento con IMDb")
     print("=" * 60)
 
     # Preparar datos
@@ -149,6 +168,8 @@ def main():
     print(f"\n  Epocas:          {cfg.epochs}")
     print(f"  Learning rate:    {cfg.lr}")
     print(f"  Batch size:       {cfg.batch_size}")
+    print(f"  Circuit type:     {cfg.circuit_type}")
+    print(f"  Scheduler:         {args.scheduler}")
     print(f"  Diff method:      {cfg.diff_method}")
     print(f"  Word2Vec dim:     {cfg.v_word2vec}")
     print(f"  Max tokens:       {cfg.max_tokens}")
