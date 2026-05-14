@@ -112,14 +112,14 @@ def _detect_backend(
 
 
 class _SqueezeQNode:
-    """Proxy de QNode que elimina la dimension batch de ``inputs`` antes de
-    ejecutar el circuito y la restaura en la salida.
+    """Proxy de QNode que procesa el batch muestra a muestra para evitar
+    que PennyLane active parameter broadcasting.
 
-    TorchLayer anade una dimension batch a ``inputs`` (shape (1, 2^N)), lo que
-    PennyLane interpreta como parameter broadcasting. AmplitudeEmbedding usa
-    internamente MottonenStatePreparation, que NO soporta broadcasting para
-    12+ qubits. Este proxy hace squeeze(0) antes de llamar al QNode real y
-    unsqueeze(0) en el resultado.
+    TorchLayer pasa ``inputs`` con shape (batch, 2^N). PennyLane interpreta
+    cualquier dimension extra como parameter broadcasting, y AmplitudeEmbedding
+    (MottonenStatePreparation internamente) NO soporta broadcasting con
+    12+ qubits. Este proxy itera sobre el batch, llamando al QNode real
+    con una sola muestra sin dimension batch cada vez, y apila los resultados.
     """
 
     def __init__(self, qnode: qml.QNode):
@@ -127,13 +127,16 @@ class _SqueezeQNode:
 
     def __call__(self, *args, **kwargs):
         # kwargs tiene 'inputs' como key principal (por TorchLayer)
-        if "inputs" in kwargs and kwargs["inputs"].dim() >= 2:
-            kwargs = dict(kwargs)
-            kwargs["inputs"] = kwargs["inputs"].squeeze(0)
-            result = self._qnode(*args, **kwargs)
-            if isinstance(result, torch.Tensor):
-                return result.unsqueeze(0)
-            return result
+        if "inputs" in kwargs:
+            inputs = kwargs["inputs"]
+            if inputs.dim() >= 2 and inputs.shape[0] > 0:
+                # Procesar cada muestra individualmente para evitar broadcasting
+                results = []
+                for i in range(inputs.shape[0]):
+                    kwargs_i = dict(kwargs)
+                    kwargs_i["inputs"] = inputs[i].squeeze(0)  # (2^N,)
+                    results.append(self._qnode(*args, **kwargs_i))
+                return torch.stack(results, dim=0)  # (batch, 2)
         return self._qnode(*args, **kwargs)
 
     def __getattr__(self, name):
