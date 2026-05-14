@@ -95,11 +95,18 @@ def _draw_circuit_ops(qnode: qml.QNode) -> list[qml.operation.Operation]:
     n_data = circuit.n_data
     l_kernel = circuit.l_kernel
     reupload = getattr(circuit, 'reupload', 1)
- 
+    ppqpl = getattr(circuit, 'kernel_type', 'strongly_entangling')
+    # Obtener params_per_qubit_per_layer del registro del circuito
+    registry = getattr(circuit, 'KERNEL_REGISTRY', {})
+    n_params_per_layer = registry.get(ppqpl, {}).get('params_per_qubit_per_layer', 3)
+
     dummy_features = np.zeros(2**n_data, dtype=float)
     dummy_features[0] = 1.0
     # kernel_params SIEMPRE tiene dim reupload desde weight_shapes (4D)
-    dummy_kernel = np.zeros((reupload, l_kernel, n_data, 3), dtype=float)
+    if n_params_per_layer > 1:
+        dummy_kernel = np.zeros((reupload, l_kernel, n_data, n_params_per_layer), dtype=float)
+    else:
+        dummy_kernel = np.zeros((reupload, l_kernel, n_data), dtype=float)
     dummy_perceptron = np.zeros(4 * n_data, dtype=float)
  
     with qml.queuing.AnnotatedQueue() as q:
