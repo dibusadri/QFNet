@@ -114,38 +114,6 @@ def _detect_backend(
     return "default.qubit", "default.qubit (Python, backprop rapido)", effective_dm
 
 
-class _SqueezeQNode:
-    """Proxy de QNode que procesa el batch muestra a muestra para evitar
-    que PennyLane active parameter broadcasting.
-
-    TorchLayer pasa ``inputs`` con shape (batch, 2^N). PennyLane interpreta
-    cualquier dimension extra como parameter broadcasting, y AmplitudeEmbedding
-    (MottonenStatePreparation internamente) NO soporta broadcasting con
-    12+ qubits. Este proxy itera sobre el batch, llamando al QNode real
-    con una sola muestra sin dimension batch cada vez, y apila los resultados.
-    """
-
-    def __init__(self, qnode: qml.QNode):
-        self._qnode = qnode
-
-    def __call__(self, *args, **kwargs):
-        # kwargs tiene 'inputs' como key principal (por TorchLayer)
-        if "inputs" in kwargs:
-            inputs = kwargs["inputs"]
-            if inputs.dim() >= 2 and inputs.shape[0] > 0:
-                # Procesar cada muestra individualmente para evitar broadcasting
-                results = []
-                for i in range(inputs.shape[0]):
-                    kwargs_i = dict(kwargs)
-                    kwargs_i["inputs"] = inputs[i].squeeze(0)  # (2^N,)
-                    results.append(self._qnode(*args, **kwargs_i))
-                return torch.stack(results, dim=0)  # (batch, 2)
-        return self._qnode(*args, **kwargs)
-
-    def __getattr__(self, name):
-        return getattr(self._qnode, name)
-
-
 class QuantumFNetCircuit:
     """Circuito Quantum FNet (SASQuaTCh sin IQFT).
  
@@ -228,30 +196,33 @@ class QuantumFNetCircuit:
         kernel_params: torch.Tensor,
         perceptron_params: torch.Tensor,
     ) -> list[torch.Tensor]:
-        """Circuito PennyLane interno (sin dimension batch).
+        """Circuito PennyLane interno.
  
         Arquitectura Quantum FNet (con data re-uploading):
           [AmpEmbed -> QFT -> U_kernel] × reupload -> H[ancilla] -> U_p -> medicion
  
+        El QNode esta envuelto con ``qml.transforms.broadcast_expand``
+        para que ``inputs`` y ``kernel_params`` lleguen sin dimension
+        de batch. El reshape a la estructura del kernel se hace aqui.
+ 
         Args:
-            inputs: Vector amplitude-encoded de longitud 2^N (sin dimension
-                    batch; el wrapper _circuit_wrapper ya ha hecho squeeze).
-            kernel_params: Parametros del kernel, shape 1D (total_params,) para
-                           evitar que PennyLane active broadcasting. Se hace
-                           reshape interno a (R, L, N, 3) si reupload>1.
+            inputs: Vector amplitude-encoded de longitud 2^N (sin batch).
+            kernel_params: Parametros del kernel, shape 1D (params_kernel,).
             perceptron_params: Parametros del perceptron, shape (4*N,).
  
         Returns:
-            ``[P(0), P(1)]`` del qubit ancilla (sin dimension batch).
+            ``[P(0), P(1)]`` del qubit ancilla.
         """
         kernel_template = self.KERNEL_REGISTRY[self.kernel_type]["template"]
  
-        # Reshape kernel_params para data re-uploading (evita broadcasting de PL)
-        if self.reupload > 1:
-            kp = kernel_params.reshape(self.reupload, self.l_kernel,
-                                       self.n_data, 3)
+        # kernel_params llega como 1D (params_kernel,) porque
+        # broadcast_expand elimina la dimension de batch antes de
+        # llamar al QNode. Hacemos reshape a la estructura correcta.
+        ppqpl = self.KERNEL_REGISTRY[self.kernel_type]["params_per_qubit_per_layer"]
+        if ppqpl > 1:
+            kp = kernel_params.reshape(self.reupload, self.l_kernel, self.n_data, ppqpl)
         else:
-            kp = kernel_params  # ya tiene shape (L, N, 3)
+            kp = kernel_params.reshape(self.reupload, self.l_kernel, self.n_data)
  
         # Data re-uploading loop: [AmplitudeEmbedding -> QFT -> U_kernel] × reupload
         for step in range(self.reupload):
@@ -287,10 +258,11 @@ class QuantumFNetCircuit:
     def to_torch_layer(self) -> qml.qnn.TorchLayer:
         """Convierte el circuito en una capa PyTorch (TorchLayer).
  
-        El shape de ``kernel_params`` siempre es 1D (total_kernel_params,)
-        para evitar que PennyLane active parameter broadcasting con shapes
-        multidimensionales. El reshape a (R, L, N, 3) se hace dentro de
-        ``_circuit``.
+        ``weight_shapes`` declara ``kernel_params`` como 1D para que solo
+        ``inputs`` tenga dimension batch. El reshape a (R, L, N, 3) se hace
+        dentro de ``_circuit``. El QNode esta envuelto con
+        ``qml.transforms.broadcast_expand`` para dividir el batch en tapes
+        individuales y evitar el error de MottonenStatePreparation.
  
         Returns:
             ``qml.qnn.TorchLayer`` listo para integrar en un ``nn.Module``.
@@ -299,9 +271,8 @@ class QuantumFNetCircuit:
             "kernel_params": (self.params_kernel,),
             "perceptron_params": (self.params_perceptron,),
         }
-        return qml.qnn.TorchLayer(
-            _SqueezeQNode(self._qnode), weight_shapes
-        )
+        wrapped_qnode = qml.transforms.broadcast_expand(self._qnode)
+        return qml.qnn.TorchLayer(wrapped_qnode, weight_shapes)
  
     def __repr__(self) -> str:
         return (
