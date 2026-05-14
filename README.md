@@ -311,16 +311,19 @@ Los entry points ([`run_imdb.py`](SASQuaTCh/run_imdb.py:35) y [`main.py`](SASQua
 
 ### Rendimiento
 
-El patch elimina el error pero **no acelera** la ejecución. Mottonen genera ~4K puertas por muestra independientemente del batch:
+Los datos reales (CPU, `default.qubit` + `backprop`, batch=32, kernel_type=`strongly_entangling`, l_kernel=7, IMDb 21K muestras):
 
-| Qubits | Puertas/sample | Tiempo/epoch (batch=32) | Factor vs 8q |
-|--------|---------------|------------------------|-------------|
-| 8 | ~255 | ~30 min | 1× |
-| 10 | ~1023 | ~2h | 4× |
-| 12 | ~4095 | ~9h | 16× |
-| 13 | ~8191 | ~36h | 64× |
+| Config | Qubits | Forward/batch | Train/batch | Epoch (train) | Factor vs R=1 |
+|--------|:-----:|:-------------:|:-----------:|:-------------:|:-------------:|
+| R=1 | 10 | 213ms | 417ms | **~5 min** | 1× |
+| R=2 | 10 | 1,087ms | 2,410ms | **~27 min** | ~5.8× |
+| R=1 | 12 | ~1s* | ~2s* | **~25 min*** | ~5× |
 
-> ⚠️ Con 12+ qubits y `reupload=2`, cada epoch puede tardar ~9h. Para experimentos rápidos, se recomienda reducir `--max-tokens` (menos qubits) o `--v-word2vec`.
+> *Estimación basada en escalado ~4× por 2 qubits adicionales.
+
+**¿Por qué R=2 es ~6× más lento (no 2×)?** El primer `AmplitudeEmbedding` se aplica sobre |0...0⟩ (fase cero → solo cascada RY). El segundo se aplica tras QFT+kernel (fase no nula → cascadas RY + RZ = **el doble de puertas**). Además, el backward propaga gradientes por todas las puertas, añadiendo ~120% de overhead.
+
+> ⚠️ La escalabilidad con `reupload` es **super-lineal** (~3× por cada duplicación de R). Para experimentos rápidos, priorizar reducir qubits (vía `--max-tokens` o `--v-word2vec`) antes que reducir R. Con 8 qubits y R=2, un epoch es **~5 min**.
 
 ---
 

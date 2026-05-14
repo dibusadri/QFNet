@@ -98,10 +98,8 @@ def _draw_circuit_ops(qnode: qml.QNode) -> list[qml.operation.Operation]:
  
     dummy_features = np.zeros(2**n_data, dtype=float)
     dummy_features[0] = 1.0
-    if reupload > 1:
-        dummy_kernel = np.zeros((reupload, l_kernel, n_data, 3), dtype=float)
-    else:
-        dummy_kernel = np.zeros((l_kernel, n_data, 3), dtype=float)
+    # kernel_params SIEMPRE tiene dim reupload desde weight_shapes (4D)
+    dummy_kernel = np.zeros((reupload, l_kernel, n_data, 3), dtype=float)
     dummy_perceptron = np.zeros(4 * n_data, dtype=float)
  
     with qml.queuing.AnnotatedQueue() as q:
