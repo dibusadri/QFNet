@@ -206,7 +206,20 @@ def train_with_early_stopping(
 
     t_start = time.perf_counter()
 
+    def _fmt_eta(secs: float) -> str:
+        """Formatea segundos a hh:mm:ss."""
+        m, s = divmod(int(secs), 60)
+        h, m = divmod(m, 60)
+        if h > 0:
+            return f"{h}h {m:02d}m {s:02d}s"
+        elif m > 0:
+            return f"{m}m {s:02d}s"
+        else:
+            return f"{s}s"
+
     for epoch in range(1, config.epochs + 1):
+        epoch_start = time.perf_counter()
+
         # ── Training ──
         model.train()
         epoch_train_loss = 0.0
@@ -242,10 +255,18 @@ def train_with_early_stopping(
 
         # ── Scheduler ──
         if config.scheduler_type == "cosine":
-            scheduler.step()  # CosineAnnealingWarmRestarts no necesita dev_loss
+            scheduler.step()
         else:
             scheduler.step(dev_loss)
         current_lr = optimizer.param_groups[0]["lr"]
+
+        # ── Tiempo de epoch ──
+        epoch_time = time.perf_counter() - epoch_start
+        total_elapsed = time.perf_counter() - t_start
+        epochs_done = epoch
+        epochs_left = config.epochs - epoch
+        avg_epoch_time = total_elapsed / epochs_done
+        eta = avg_epoch_time * epochs_left
 
         # ── Log ──
         history["train_loss"].append(avg_train_loss)
@@ -258,7 +279,8 @@ def train_with_early_stopping(
             f"Epoch {epoch:3d}/{config.epochs} | "
             f"Train Loss: {avg_train_loss:.4f} Acc: {avg_train_acc:.4f} | "
             f"Dev Loss: {dev_loss:.4f} Acc: {dev_acc:.4f} | "
-            f"LR: {current_lr:.2e}"
+            f"LR: {current_lr:.2e} | "
+            f"{_fmt_eta(epoch_time)} ETA: {_fmt_eta(eta)}"
         )
 
         # ── Early Stopping ──
