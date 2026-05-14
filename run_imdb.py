@@ -47,7 +47,8 @@ def main():
     parser = argparse.ArgumentParser(description="SASQuaTCh — IMDb Training")
     parser.add_argument("--epochs", type=int, default=EPOCHS)
     parser.add_argument("--lr", type=float, default=LR)
-    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--batch-size", type=int, default=32,
+                        help="Tamaño del batch de entrenamiento (32 para IMDb)")
     parser.add_argument("--diff-method", choices=["backprop", "parameter-shift", "best"],
                         default="backprop")
     parser.add_argument("--subsample", type=int, default=None,
