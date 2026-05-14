@@ -204,14 +204,22 @@ class QuantumFNetCircuit:
         Args:
             inputs: Vector amplitude-encoded de longitud 2^N (debe llamarse
                     ``inputs`` para compatibilidad con TorchLayer).
-            kernel_params: Parametros del kernel. Si reupload==1: shape (L, N, 3).
-                           Si reupload>1: shape (R, L, N, 3).
+            kernel_params: Parametros del kernel, shape 1D (total_params,) para
+                           evitar que PennyLane active broadcasting. Se hace
+                           reshape interno a (R, L, N, 3) si reupload>1.
             perceptron_params: Parametros del perceptron, shape (4*N,).
  
         Returns:
             ``[P(0), P(1)]`` del qubit ancilla.
         """
         kernel_template = self.KERNEL_REGISTRY[self.kernel_type]["template"]
+ 
+        # Reshape kernel_params para data re-uploading (evita broadcasting de PL)
+        if self.reupload > 1:
+            kp = kernel_params.reshape(self.reupload, self.l_kernel,
+                                       self.n_data, 3)
+        else:
+            kp = kernel_params  # ya tiene shape (L, N, 3)
  
         # Data re-uploading loop: [AmplitudeEmbedding -> QFT -> U_kernel] × reupload
         for step in range(self.reupload):
@@ -224,10 +232,7 @@ class QuantumFNetCircuit:
             # QFT⊗N
             qml.QFT(wires=range(self.n_data))
             # U_kernel(theta) — SOLO data qubits (tipo configurable)
-            if self.reupload > 1:
-                kernel_template(kernel_params[step], wires=range(self.n_data))
-            else:
-                kernel_template(kernel_params, wires=range(self.n_data))
+            kernel_template(kp[step], wires=range(self.n_data))
  
         # NOTA: Quantum FNet NO aplica IQFT. El perceptron lee
         # directamente del estado mezclado en frecuencias.
@@ -250,32 +255,16 @@ class QuantumFNetCircuit:
     def to_torch_layer(self) -> qml.qnn.TorchLayer:
         """Convierte el circuito en una capa PyTorch (TorchLayer).
  
-        El shape de ``kernel_params`` depende del tipo de kernel y de reupload:
-        ``strongly_entangling``, reupload=1 -> ``(L, N, 3)``
-        ``strongly_entangling``, reupload>1 -> ``(R, L, N, 3)``
-        ``basic_entangling``,    reupload=1 -> ``(L, N)``
-        ``basic_entangling``,    reupload>1 -> ``(R, L, N)``
+        El shape de ``kernel_params`` siempre es 1D (total_kernel_params,)
+        para evitar que PennyLane active parameter broadcasting con shapes
+        multidimensionales. El reshape a (R, L, N, 3) se hace dentro de
+        ``_circuit``.
  
         Returns:
             ``qml.qnn.TorchLayer`` listo para integrar en un ``nn.Module``.
         """
-        if self.kernel_type == "strongly_entangling":
-            kernel_shape = (
-                (self.reupload, self.l_kernel, self.n_data, 3)
-                if self.reupload > 1
-                else (self.l_kernel, self.n_data, 3)
-            )
-        elif self.kernel_type == "basic_entangling":
-            kernel_shape = (
-                (self.reupload, self.l_kernel, self.n_data)
-                if self.reupload > 1
-                else (self.l_kernel, self.n_data)
-            )
-        else:
-            raise ValueError(f"kernel_type no soportado: {self.kernel_type}")
- 
         weight_shapes = {
-            "kernel_params": kernel_shape,
+            "kernel_params": (self.params_kernel,),
             "perceptron_params": (self.params_perceptron,),
         }
         return qml.qnn.TorchLayer(self._qnode, weight_shapes)
