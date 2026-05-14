@@ -34,7 +34,7 @@ from config import (
     Config, _compute_n_qubits, _round_to_power_of_two,
     MAX_TOKENS_IMDB, INIT_SCALE, EPOCHS, LR, BATCH_SIZE, PATIENCE,
     L_KERNEL, KERNEL_TYPE, V_WORD2VEC, DEVICE_BACKEND,
-    CIRCUIT_TYPE, SCHEDULER_TYPE, SCHEDULER_FACTOR, T_0, T_MULT,
+    CIRCUIT_TYPE, REUPLOAD, SCHEDULER_TYPE, SCHEDULER_FACTOR, T_0, T_MULT,
 )
 from data_utils import (
     load_imdb, load_word2vec, prepare_dataset, train_word2vec, tokenize,
@@ -91,6 +91,9 @@ def main():
                         help="T_0 para CosineAnnealingWarmRestarts (epocas del primer ciclo)")
     parser.add_argument("--T-mult", type=int, default=T_MULT,
                         help="T_mult para CosineAnnealingWarmRestarts (factor multiplicativo por ciclo)")
+    parser.add_argument("--reupload", type=int, default=REUPLOAD,
+                        help="Data re-uploading factor (1=sin re-uploading), "
+                             "multiplica params del kernel por R")
     args = parser.parse_args()
 
     cfg = Config(
@@ -102,6 +105,7 @@ def main():
         diff_method=args.diff_method,
         subsample=args.subsample,
         kernel_type=args.kernel_type,
+        reupload=args.reupload,
         init_scale=args.init_scale,
         grad_clip=args.grad_clip,
         device_backend=args.device_backend,
@@ -134,10 +138,13 @@ def main():
     np.random.seed(cfg.seed)
 
     print("=" * 60)
+    reupload_tag = ""
+    if args.reupload > 1:
+        reupload_tag = f" + Data Re-uploading (R={args.reupload})"
     if args.circuit_type == "quantum_fnet":
-        print("Quantum FNet — Entrenamiento con IMDb (sin IQFT)")
+        print(f"Quantum FNet — Entrenamiento con IMDb (sin IQFT){reupload_tag}")
     else:
-        print("SASQuaTCh — Entrenamiento con IMDb")
+        print(f"SASQuaTCh — Entrenamiento con IMDb{reupload_tag}")
     print("=" * 60)
 
     # Preparar datos
@@ -176,6 +183,7 @@ def main():
     print(f"  Learning rate:    {cfg.lr}")
     print(f"  Batch size:       {cfg.batch_size}")
     print(f"  Circuit type:     {cfg.circuit_type}")
+    print(f"  Reupload:         {cfg.reupload}")
     print(f"  Scheduler:         {args.scheduler}")
     print(f"  Diff method:      {cfg.diff_method}")
     print(f"  Word2Vec dim:     {cfg.v_word2vec}")

@@ -93,6 +93,11 @@ CIRCUIT_TYPE: str = "quantum_fnet"
 """Tipo de circuito: 'sasquatch' (QFT + IQFT, paper original) o
 'quantum_fnet' (QFT sin IQFT, siguiendo intuicion de FNet clasico)."""
 
+REUPLOAD: int = 1
+"""Data re-uploading factor (1 = sin re-uploading, >1 = R codificaciones de datos
+intercaladas con capas de kernel). Multiplica los parametros del kernel por R
+y añade R veces el AmplitudeEmbedding+QFT. Basado en Perez-Salinas et al. (2020)."""
+
 # El directorio base del proyecto SASQuaTCh (donde está este archivo)
 _PROJECT_DIR: str = os.path.dirname(os.path.abspath(__file__))
 
@@ -139,6 +144,7 @@ class Config:
     n_qubits_data: int = 7                  # Se recalcula según max_tokens
     l_kernel: int = L_KERNEL
     kernel_type: str = KERNEL_TYPE
+    reupload: int = REUPLOAD
     init_scale: float = INIT_SCALE
     device_backend: str = DEVICE_BACKEND
     circuit_type: str = CIRCUIT_TYPE
@@ -198,8 +204,8 @@ class Config:
 
     @property
     def total_params(self) -> int:
-        """Número total de parámetros entrenables."""
-        return self.params_kernel + self.params_perceptron
+        """Número total de parámetros entrenables = reupload × kernel + perceptron."""
+        return self.reupload * self.params_kernel + self.params_perceptron
 
     @property
     def max_features(self) -> int:
@@ -244,6 +250,9 @@ class Config:
                             choices=["sasquatch", "quantum_fnet"],
                             default=CIRCUIT_TYPE,
                             help="Tipo de circuito: sasquatch (QFT+IQFT) o quantum_fnet (QFT sin IQFT)")
+        parser.add_argument("--reupload", type=int, default=REUPLOAD,
+                            help="Data re-uploading factor (1=sin re-uploading), "
+                                 "multiplica params del kernel por R")
         parser.add_argument("--lr", type=float, default=LR)
         parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
         parser.add_argument("--epochs", type=int, default=EPOCHS)
@@ -276,6 +285,7 @@ class Config:
             v_word2vec=args.v_word2vec,
             l_kernel=args.l_kernel,
             kernel_type=args.kernel_type,
+            reupload=args.reupload,
             init_scale=args.init_scale,
             grad_clip=args.grad_clip,
             device_backend=args.device_backend,

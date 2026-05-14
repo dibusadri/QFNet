@@ -81,24 +81,29 @@ def _expand_strongly_entangling(op: qml.operation.Operation) -> list[qml.operati
 
 def _draw_circuit_ops(qnode: qml.QNode) -> list[qml.operation.Operation]:
     """Ejecuta el QNode con parámetros dummy para extraer las operaciones.
-
+ 
     Args:
         qnode: QNode de PennyLane.
-
+ 
     Returns:
         Lista de operaciones del circuito.
     """
     import pennylane as qml
-
+ 
     # Crear un tape con parámetros dummy
-    n_data = qnode.func.__self__.n_data  # type: ignore[union-attr]
-    l_kernel = qnode.func.__self__.l_kernel  # type: ignore[union-attr]
-
+    circuit = qnode.func.__self__  # type: ignore[union-attr]
+    n_data = circuit.n_data
+    l_kernel = circuit.l_kernel
+    reupload = getattr(circuit, 'reupload', 1)
+ 
     dummy_features = np.zeros(2**n_data, dtype=float)
     dummy_features[0] = 1.0
-    dummy_kernel = np.zeros((l_kernel, n_data, 3), dtype=float)
+    if reupload > 1:
+        dummy_kernel = np.zeros((reupload, l_kernel, n_data, 3), dtype=float)
+    else:
+        dummy_kernel = np.zeros((l_kernel, n_data, 3), dtype=float)
     dummy_perceptron = np.zeros(4 * n_data, dtype=float)
-
+ 
     with qml.queuing.AnnotatedQueue() as q:
         qnode.func(dummy_features, dummy_kernel, dummy_perceptron)
     tape = qml.tape.QuantumScript.from_queue(q)
@@ -265,32 +270,35 @@ def plot_curves(
     test_acc: float,
     results_dir: str,
     circuit_type: str = "sasquatch",
+    reupload: int = 1,
 ) -> str:
     """Genera y guarda gráficas de pérdida y accuracy en formato 2×2.
-
+ 
     Sigue el mismo estilo que DisCoCirc: cuatro subfigures separadas para
     train loss, validation loss, train accuracy y validation accuracy.
-
+ 
     Args:
         history: Diccionario con 'train_loss', 'dev_loss', 'train_acc', 'dev_acc'.
         test_acc: Accuracy final en test.
         results_dir: Directorio de resultados.
         circuit_type: Tipo de circuito ('sasquatch' o 'quantum_fnet') para el título.
-
+        reupload: Data re-uploading factor (1 = sin re-uploading).
+ 
     Returns:
         Ruta a la imagen generada.
     """
     epochs = range(1, len(history["train_loss"]) + 1)
-
+ 
     fig, ((ax_tl, ax_tr), (ax_bl, ax_br)) = plt.subplots(
         2, 2, sharex=True, figsize=(10, 6),
     )
     colors = iter(plt.rcParams["axes.prop_cycle"].by_key()["color"])
-
+ 
     # Título general con test accuracy
     model_name = "Quantum FNet" if circuit_type == "quantum_fnet" else "SASQuaTCh"
+    reupload_str = f" + ReUpload (x{reupload})" if reupload > 1 else ""
     fig.suptitle(
-        f"{model_name} Training — Test Acc: {test_acc:.2%}",
+        f"{model_name}{reupload_str} Training — Test Acc: {test_acc:.2%}",
         fontsize=13, fontweight="bold",
     )
 

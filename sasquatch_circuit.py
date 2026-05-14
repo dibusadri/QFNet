@@ -1,10 +1,13 @@
 """
 Circuito SASQuaTCh completo.
-
+ 
 Arquitectura (según Figuras 1-3 del paper arXiv:2403.14753):
-
+ 
   |ψ⟩ → QFT⊗N → U_kernel(θ) → IQFT⊗N → H[ancilla] → U_p(θ) → medición ancilla
 
+Con data re-uploading (reupload > 1):
+  [AmpEmbed → QFT⊗N → U_kernel(θ_i) → IQFT⊗N] × R → H[ancilla] → U_p(θ) → medición
+ 
 Donde:
   - |ψ⟩: estado inicial tras AmplitudeEmbedding en N qubits de datos
   - QFT⊗N / IQFT⊗N: transformada de Fourier cuántica por bloque
@@ -12,7 +15,8 @@ Donde:
   - H: Hadamard en ancilla
   - U_p(θ): perceptron readout (CRX,RX,CRZ,RZ por data qubit)
   - Medición: qml.probs(wires=[ancilla]) → [P(0), P(1)]
-
+  - R: reupload, número de codificaciones de datos (1 = sin re-uploading)
+ 
 Tipos de kernel ansatz:
   - ``'strongly_entangling'`` (default): qml.StronglyEntanglingLayers,
     3 rotaciones (RY,RZ,RY) + CNOT por capa, params shape (L, N, 3).
@@ -109,7 +113,7 @@ def _detect_backend(
 
 class SASQuaTChCircuit:
     """Circuito SASQuaTCh completo.
-
+ 
     Args:
         n_data_qubits: Número de qubits de datos (N).
         l_kernel: Número de capas del kernel ansatz.
@@ -117,6 +121,8 @@ class SASQuaTChCircuit:
             ``'strongly_entangling'`` (default): RY,RZ,RY + CNOT por capa.
             ``'basic_entangling'``: RX + CNOT por capa (menos parámetros).
         diff_method: Método de diferenciación ('backprop' o 'parameter-shift').
+        reupload: Data re-uploading factor (1 = sin re-uploading, >1 = R
+            codificaciones de datos intercaladas con capas de kernel).
     """
 
     KERNEL_REGISTRY = {
@@ -139,6 +145,7 @@ class SASQuaTChCircuit:
         kernel_type: str = "strongly_entangling",
         diff_method: str = "backprop",
         device_backend: str = "auto",
+        reupload: int = 1,
     ) -> None:
         if kernel_type not in self.KERNEL_REGISTRY:
             raise ValueError(
@@ -151,12 +158,14 @@ class SASQuaTChCircuit:
         self.kernel_type = kernel_type
         self.diff_method = diff_method
         self.device_backend = device_backend
-
+        self.reupload = reupload
+        self._use_iqft = True  # SASQuaTCh aplica IQFT tras cada kernel
+ 
         self.ancilla_wire = n_data_qubits  # el último wire
-
+ 
         # Parámetros derivados
         ppqpl = self.KERNEL_REGISTRY[kernel_type]["params_per_qubit_per_layer"]
-        self.params_kernel = l_kernel * ppqpl * n_data_qubits
+        self.params_kernel = reupload * l_kernel * ppqpl * n_data_qubits
         self.params_perceptron = 4 * n_data_qubits
         self.total_params = self.params_kernel + self.params_perceptron
 
@@ -185,40 +194,47 @@ class SASQuaTChCircuit:
         perceptron_params: torch.Tensor,
     ) -> list[torch.Tensor]:
         """Circuito PennyLane interno.
-
+ 
+        Arquitectura SASQuaTCh (con data re-uploading):
+          [AmpEmbed -> QFT -> U_kernel -> IQFT] × reupload -> H[ancilla] -> U_p -> medicion
+ 
         Args:
             inputs: Vector amplitude-encoded de longitud 2^N (debe llamarse
                     ``inputs`` para compatibilidad con TorchLayer).
-            kernel_params: Parámetros del kernel, shape (L, N, 3).
-            perceptron_params: Parámetros del perceptron, shape (4*N,).
-
+            kernel_params: Parametros del kernel. Si reupload==1: shape (L, N, 3).
+                           Si reupload>1: shape (R, L, N, 3).
+            perceptron_params: Parametros del perceptron, shape (4*N,).
+ 
         Returns:
             ``[P(0), P(1)]`` del qubit ancilla.
         """
-        # 1. Amplitude Encoding en data qubits
-        #    NOTA: features ya vienen pre-normalizadas desde encode_review(),
-        #    por lo que normalize=False. Si se cambia la generación de features,
-        #    cambiar a normalize=True.
-        qml.AmplitudeEmbedding(
-            features=inputs,
-            wires=range(self.n_data),
-            normalize=False,
-        )
-
-        # 2. QFT⊗N
-        qml.QFT(wires=range(self.n_data))
-
-        # 3. U_kernel(θ) — SOLO data qubits (tipo configurable)
         kernel_template = self.KERNEL_REGISTRY[self.kernel_type]["template"]
-        kernel_template(kernel_params, wires=range(self.n_data))
-
-        # 4. IQFT⊗N (QFT inverso)
-        qml.adjoint(qml.QFT)(wires=range(self.n_data))
-
-        # 5. Hadamard en ancilla
+ 
+        # Data re-uploading loop: [AmplitudeEmbedding -> QFT -> U_kernel -> IQFT] × reupload
+        #    NOTA: features ya vienen pre-normalizadas desde encode_review(),
+        #    por lo que normalize=False. Si se cambia la generacion de features,
+        #    cambiar a normalize=True.
+        for step in range(self.reupload):
+            # Amplitude Encoding en data qubits
+            qml.AmplitudeEmbedding(
+                features=inputs,
+                wires=range(self.n_data),
+                normalize=False,
+            )
+            # QFT⊗N
+            qml.QFT(wires=range(self.n_data))
+            # U_kernel(θ) — SOLO data qubits (tipo configurable)
+            if self.reupload > 1:
+                kernel_template(kernel_params[step], wires=range(self.n_data))
+            else:
+                kernel_template(kernel_params, wires=range(self.n_data))
+            # IQFT⊗N (QFT inverso)
+            qml.adjoint(qml.QFT)(wires=range(self.n_data))
+ 
+        # Hadamard en ancilla
         qml.Hadamard(wires=[self.ancilla_wire])
-
-        # 6. U_p(θ) — Perceptron readout
+ 
+        # U_p(θ) — Perceptron readout
         #    Por cada data qubit: CRX, RX, CRZ, RZ
         for i in range(self.n_data):
             base = 4 * i
@@ -226,38 +242,50 @@ class SASQuaTChCircuit:
             qml.RX(perceptron_params[base + 1], wires=self.ancilla_wire)
             qml.CRZ(perceptron_params[base + 2], wires=[i, self.ancilla_wire])
             qml.RZ(perceptron_params[base + 3], wires=self.ancilla_wire)
-
-        # 7. Medición — probabilidad de medir |1⟩ en el ancilla (clase positiva)
+ 
+        # Medicion — probabilidad de medir |1⟩ en el ancilla (clase positiva)
         return qml.probs(wires=[self.ancilla_wire])
 
     def to_torch_layer(self) -> qml.qnn.TorchLayer:
         """Convierte el circuito en una capa PyTorch (TorchLayer).
-
-        El shape de ``kernel_params`` depende del tipo de kernel:
-        ``strongly_entangling`` → ``(L, N, 3)``, ``basic_entangling`` → ``(L, N)``.
-
+ 
+        El shape de ``kernel_params`` depende del tipo de kernel y de reupload:
+        ``strongly_entangling``, reupload=1 → ``(L, N, 3)``
+        ``strongly_entangling``, reupload>1 → ``(R, L, N, 3)``
+        ``basic_entangling``,    reupload=1 → ``(L, N)``
+        ``basic_entangling``,    reupload>1 → ``(R, L, N)``
+ 
         Returns:
             ``qml.qnn.TorchLayer`` listo para integrar en un ``nn.Module``.
         """
         if self.kernel_type == "strongly_entangling":
-            kernel_shape = (self.l_kernel, self.n_data, 3)
+            kernel_shape = (
+                (self.reupload, self.l_kernel, self.n_data, 3)
+                if self.reupload > 1
+                else (self.l_kernel, self.n_data, 3)
+            )
         elif self.kernel_type == "basic_entangling":
-            kernel_shape = (self.l_kernel, self.n_data)
+            kernel_shape = (
+                (self.reupload, self.l_kernel, self.n_data)
+                if self.reupload > 1
+                else (self.l_kernel, self.n_data)
+            )
         else:
             raise ValueError(f"kernel_type no soportado: {self.kernel_type}")
-
+ 
         weight_shapes = {
             "kernel_params": kernel_shape,
             "perceptron_params": (self.params_perceptron,),
         }
         return qml.qnn.TorchLayer(self._qnode, weight_shapes)
-
+ 
     def __repr__(self) -> str:
         return (
             f"SASQuaTChCircuit(n_data={self.n_data}, "
             f"n_total={self.n_total}, "
             f"l_kernel={self.l_kernel}, "
             f"kernel_type={self.kernel_type}, "
+            f"reupload={self.reupload}, "
             f"device={self._device_name}, "
             f"params_kernel={self.params_kernel}, "
             f"params_perceptron={self.params_perceptron}, "

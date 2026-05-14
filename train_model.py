@@ -353,22 +353,38 @@ def run_training(
 
     # ── Construir circuito y modelo ──
     print("=" * 60)
+    reupload_tag = ""
     if config.circuit_type == "quantum_fnet":
         from quantum_fnet import QuantumFNetCircuit
         CircuitClass = QuantumFNetCircuit
-        print("Construyendo circuito Quantum FNet (sin IQFT)...")
+        circuit_label = "Quantum FNet"
     else:
         CircuitClass = SASQuaTChCircuit
-        print("Construyendo circuito SASQuaTCh...")
+        circuit_label = "SASQuaTCh"
+    if config.reupload > 1:
+        reupload_tag = f" + Data Re-uploading (R={config.reupload})"
+    print(f"Construyendo circuito {circuit_label}{reupload_tag}...")
     circuit = CircuitClass(
         n_data_qubits=config.n_qubits_data,
         l_kernel=config.l_kernel,
         kernel_type=config.kernel_type,
         diff_method=config.diff_method,
         device_backend=config.device_backend,
+        reupload=config.reupload,
     )
     print(f"  {circuit}")
     print(f"  Total params: {circuit.total_params}")
+    # ── Verbose params/muestra ──
+    n_train_samples = len(train_features)
+    params_per_sample = circuit.total_params / n_train_samples if n_train_samples > 0 else 0.0
+    print(f"  Train samples: {n_train_samples}")
+    print(f"  Params/muestra: {params_per_sample:.4f}")
+    if params_per_sample < 0.01:
+        print(f"    ⚠ Bajo (< 0.01) — riesgo de underparameterization")
+    elif params_per_sample < 0.1:
+        print(f"    ⚡ Moderado (0.01-0.1)")
+    else:
+        print(f"    ✓ Adecuado (>= 0.1)")
 
     # Calcular y guardar métricas del circuito
     metrics = circuit_metrics(circuit._qnode)
@@ -462,7 +478,8 @@ def run_training(
 
     # ── Guardar resultados ──
     save_training_log(history, results_dir)
-    plot_curves(history, test_acc, results_dir, circuit_type=config.circuit_type)
+    plot_curves(history, test_acc, results_dir,
+                circuit_type=config.circuit_type, reupload=config.reupload)
     save_summary(
         history=history,
         test_acc=test_acc,

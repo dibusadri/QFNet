@@ -1,14 +1,17 @@
 """
 Circuito Quantum FNet (variante SASQuaTCh sin IQFT).
-
+ 
 Arquitectura:
   |ψ⟩ → QFT⊗N → U_kernel(θ) → H[ancilla] → U_p(θ) → medicion ancilla
 
+Con data re-uploading (reupload > 1):
+  [AmpEmbed → QFT⊗N → U_kernel(θ_i)] × R → H[ancilla] → U_p(θ) → medicion
+ 
 Comparado con SASQuaTCh, se elimina la IQFT⊗N. Esto sigue la
 intuicion del paper FNet (https://arxiv.org/abs/2105.03824):
 mezclar en el dominio de frecuencias es suficiente, y la transformada
 inversa no es necesaria para que la red aprenda representaciones utiles.
-
+ 
 Donde:
   - |ψ⟩: estado inicial tras AmplitudeEmbedding en N qubits de datos
   - QFT⊗N: transformada de Fourier cuantica por bloque
@@ -16,7 +19,8 @@ Donde:
   - H: Hadamard en ancilla
   - U_p(θ): perceptron readout (CRX,RX,CRZ,RZ por data qubit)
   - Medicion: qml.probs(wires=[ancilla]) → [P(0), P(1)]
-
+  - R: reupload, numero de codificaciones de datos (1 = sin re-uploading)
+ 
 Tipos de kernel ansatz:
   - ``'strongly_entangling'`` (default): qml.StronglyEntanglingLayers,
     3 rotaciones (RY,RZ,RY) + CNOT por capa, params shape (L, N, 3).
@@ -112,7 +116,7 @@ def _detect_backend(
 
 class QuantumFNetCircuit:
     """Circuito Quantum FNet (SASQuaTCh sin IQFT).
-
+ 
     Args:
         n_data_qubits: Numero de qubits de datos (N).
         l_kernel: Numero de capas del kernel ansatz.
@@ -120,6 +124,8 @@ class QuantumFNetCircuit:
             ``'strongly_entangling'`` (default): RY,RZ,RY + CNOT por capa.
             ``'basic_entangling'``: RX + CNOT por capa (menos parametros).
         diff_method: Metodo de diferenciacion ('backprop' o 'parameter-shift').
+        reupload: Data re-uploading factor (1 = sin re-uploading, >1 = R
+            codificaciones de datos intercaladas con capas de kernel).
     """
 
     KERNEL_REGISTRY = {
@@ -142,6 +148,7 @@ class QuantumFNetCircuit:
         kernel_type: str = "strongly_entangling",
         diff_method: str = "backprop",
         device_backend: str = "auto",
+        reupload: int = 1,
     ) -> None:
         if kernel_type not in self.KERNEL_REGISTRY:
             raise ValueError(
@@ -154,12 +161,14 @@ class QuantumFNetCircuit:
         self.kernel_type = kernel_type
         self.diff_method = diff_method
         self.device_backend = device_backend
-
+        self.reupload = reupload
+        self._use_iqft = False  # Quantum FNet NO aplica IQFT
+ 
         self.ancilla_wire = n_data_qubits  # el ultimo wire
-
+ 
         # Parametros derivados
         ppqpl = self.KERNEL_REGISTRY[kernel_type]["params_per_qubit_per_layer"]
-        self.params_kernel = l_kernel * ppqpl * n_data_qubits
+        self.params_kernel = reupload * l_kernel * ppqpl * n_data_qubits
         self.params_perceptron = 4 * n_data_qubits
         self.total_params = self.params_kernel + self.params_perceptron
 
@@ -188,39 +197,45 @@ class QuantumFNetCircuit:
         perceptron_params: torch.Tensor,
     ) -> list[torch.Tensor]:
         """Circuito PennyLane interno.
-
-        Arquitectura Quantum FNet:
-          |psi> -> QFT -> U_kernel -> H[ancilla] -> U_p -> medicion
-
+ 
+        Arquitectura Quantum FNet (con data re-uploading):
+          [AmpEmbed -> QFT -> U_kernel] × reupload -> H[ancilla] -> U_p -> medicion
+ 
         Args:
             inputs: Vector amplitude-encoded de longitud 2^N (debe llamarse
                     ``inputs`` para compatibilidad con TorchLayer).
-            kernel_params: Parametros del kernel, shape (L, N, 3).
+            kernel_params: Parametros del kernel. Si reupload==1: shape (L, N, 3).
+                           Si reupload>1: shape (R, L, N, 3).
             perceptron_params: Parametros del perceptron, shape (4*N,).
-
+ 
         Returns:
             ``[P(0), P(1)]`` del qubit ancilla.
         """
-        # 1. Amplitude Encoding en data qubits
-        qml.AmplitudeEmbedding(
-            features=inputs,
-            wires=range(self.n_data),
-            normalize=False,
-        )
-
-        # 2. QFT⊗N
-        qml.QFT(wires=range(self.n_data))
-
-        # 3. U_kernel(theta) — SOLO data qubits (tipo configurable)
         kernel_template = self.KERNEL_REGISTRY[self.kernel_type]["template"]
-        kernel_template(kernel_params, wires=range(self.n_data))
-
-        # 4. Hadamard en ancilla
-        #    NOTA: Quantum FNet NO aplica IQFT. El perceptron lee
-        #    directamente del estado mezclado en frecuencias.
+ 
+        # Data re-uploading loop: [AmplitudeEmbedding -> QFT -> U_kernel] × reupload
+        for step in range(self.reupload):
+            # Amplitude Encoding en data qubits
+            qml.AmplitudeEmbedding(
+                features=inputs,
+                wires=range(self.n_data),
+                normalize=False,
+            )
+            # QFT⊗N
+            qml.QFT(wires=range(self.n_data))
+            # U_kernel(theta) — SOLO data qubits (tipo configurable)
+            if self.reupload > 1:
+                kernel_template(kernel_params[step], wires=range(self.n_data))
+            else:
+                kernel_template(kernel_params, wires=range(self.n_data))
+ 
+        # NOTA: Quantum FNet NO aplica IQFT. El perceptron lee
+        # directamente del estado mezclado en frecuencias.
+ 
+        # Hadamard en ancilla
         qml.Hadamard(wires=[self.ancilla_wire])
-
-        # 5. U_p(theta) — Perceptron readout
+ 
+        # U_p(theta) — Perceptron readout
         #    Por cada data qubit: CRX, RX, CRZ, RZ
         for i in range(self.n_data):
             base = 4 * i
@@ -228,38 +243,50 @@ class QuantumFNetCircuit:
             qml.RX(perceptron_params[base + 1], wires=self.ancilla_wire)
             qml.CRZ(perceptron_params[base + 2], wires=[i, self.ancilla_wire])
             qml.RZ(perceptron_params[base + 3], wires=self.ancilla_wire)
-
-        # 6. Medicion — probabilidad de medir |1> en el ancilla (clase positiva)
+ 
+        # Medicion — probabilidad de medir |1> en el ancilla (clase positiva)
         return qml.probs(wires=[self.ancilla_wire])
 
     def to_torch_layer(self) -> qml.qnn.TorchLayer:
         """Convierte el circuito en una capa PyTorch (TorchLayer).
-
-        El shape de ``kernel_params`` depende del tipo de kernel:
-        ``strongly_entangling`` -> ``(L, N, 3)``, ``basic_entangling`` -> ``(L, N)``.
-
+ 
+        El shape de ``kernel_params`` depende del tipo de kernel y de reupload:
+        ``strongly_entangling``, reupload=1 -> ``(L, N, 3)``
+        ``strongly_entangling``, reupload>1 -> ``(R, L, N, 3)``
+        ``basic_entangling``,    reupload=1 -> ``(L, N)``
+        ``basic_entangling``,    reupload>1 -> ``(R, L, N)``
+ 
         Returns:
             ``qml.qnn.TorchLayer`` listo para integrar en un ``nn.Module``.
         """
         if self.kernel_type == "strongly_entangling":
-            kernel_shape = (self.l_kernel, self.n_data, 3)
+            kernel_shape = (
+                (self.reupload, self.l_kernel, self.n_data, 3)
+                if self.reupload > 1
+                else (self.l_kernel, self.n_data, 3)
+            )
         elif self.kernel_type == "basic_entangling":
-            kernel_shape = (self.l_kernel, self.n_data)
+            kernel_shape = (
+                (self.reupload, self.l_kernel, self.n_data)
+                if self.reupload > 1
+                else (self.l_kernel, self.n_data)
+            )
         else:
             raise ValueError(f"kernel_type no soportado: {self.kernel_type}")
-
+ 
         weight_shapes = {
             "kernel_params": kernel_shape,
             "perceptron_params": (self.params_perceptron,),
         }
         return qml.qnn.TorchLayer(self._qnode, weight_shapes)
-
+ 
     def __repr__(self) -> str:
         return (
             f"QuantumFNetCircuit(n_data={self.n_data}, "
             f"n_total={self.n_total}, "
             f"l_kernel={self.l_kernel}, "
             f"kernel_type={self.kernel_type}, "
+            f"reupload={self.reupload}, "
             f"device={self._device_name}, "
             f"params_kernel={self.params_kernel}, "
             f"params_perceptron={self.params_perceptron}, "
