@@ -380,11 +380,11 @@ def run_training(
     print(f"  Train samples: {n_train_samples}")
     print(f"  Params/muestra: {params_per_sample:.4f}")
     if params_per_sample < 0.01:
-        print(f"    ⚠ Bajo (< 0.01) — riesgo de underparameterization")
+        print(f"    Bajo (< 0.01) — riesgo de underparameterization")
     elif params_per_sample < 0.1:
-        print(f"    ⚡ Moderado (0.01-0.1)")
+        print(f"    Medio (< 0.1)")
     else:
-        print(f"    ✓ Adecuado (>= 0.1)")
+        print(f"    Adecuado (>= 0.1)")
 
     # Calcular y guardar métricas del circuito
     metrics = circuit_metrics(circuit._qnode)
