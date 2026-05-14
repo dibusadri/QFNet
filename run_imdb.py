@@ -30,7 +30,12 @@ import pennylane  # noqa: F401
 import argparse
 import numpy as np
 
-from config import Config, _compute_n_qubits, _round_to_power_of_two, MAX_TOKENS_IMDB
+from config import (
+    Config, _compute_n_qubits, _round_to_power_of_two,
+    MAX_TOKENS_IMDB, INIT_SCALE, EPOCHS, LR, BATCH_SIZE, PATIENCE,
+    L_KERNEL, KERNEL_TYPE, V_WORD2VEC, DEVICE_BACKEND,
+    CIRCUIT_TYPE, SCHEDULER_TYPE, SCHEDULER_FACTOR, T_0, T_MULT,
+)
 from data_utils import (
     load_imdb, load_word2vec, prepare_dataset, train_word2vec, tokenize,
     compute_token_statistics,
@@ -40,26 +45,26 @@ from train_model import run_training
 
 def main():
     parser = argparse.ArgumentParser(description="SASQuaTCh — IMDb Training")
-    parser.add_argument("--epochs", type=int, default=50)
-    parser.add_argument("--lr", type=float, default=0.001)
-    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--epochs", type=int, default=EPOCHS)
+    parser.add_argument("--lr", type=float, default=LR)
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
     parser.add_argument("--diff-method", choices=["backprop", "parameter-shift", "best"],
                         default="backprop")
     parser.add_argument("--subsample", type=int, default=None,
                         help="Usar solo N muestras de train (para pruebas rapidas)")
-    parser.add_argument("--patience", type=int, default=None,
-                        help="Early stopping patience (default: 5 de config.py)")
-    parser.add_argument("--l-kernel", type=int, default=None,
-                        help="Numero de capas del kernel ansatz (default: 3)")
+    parser.add_argument("--patience", type=int, default=PATIENCE,
+                        help="Early stopping patience")
+    parser.add_argument("--l-kernel", type=int, default=L_KERNEL,
+                        help="Numero de capas del kernel ansatz")
     parser.add_argument("--kernel-type",
                         choices=["strongly_entangling", "basic_entangling"],
-                        default="strongly_entangling",
+                        default=KERNEL_TYPE,
                         help="Tipo de kernel ansatz")
-    parser.add_argument("--init-scale", type=float, default=0.1,
+    parser.add_argument("--init-scale", type=float, default=INIT_SCALE,
                         help="Escala near-identity init (0.01-0.1 mitiga barren plateau)")
     parser.add_argument("--grad-clip", type=float, default=None,
                         help="Gradient clipping max norm (None = sin clipping)")
-    parser.add_argument("--v-word2vec", type=int, default=8,
+    parser.add_argument("--v-word2vec", type=int, default=V_WORD2VEC,
                         help="Dimension de embeddings Word2Vec (4-8-16, mas grande = mas qubits)")
     parser.add_argument("--max-tokens", type=int, default=None,
                         help="Maximo de tokens por review (se redondea a potencia de 2)")
@@ -68,20 +73,22 @@ def main():
                              "'mean' = promedio. Redondea a potencia de 2.")
     parser.add_argument("--device-backend",
                         choices=["auto", "lightning.gpu", "lightning.qubit", "default.qubit"],
-                        default="auto",
+                        default=DEVICE_BACKEND,
                         help="Backend de simulacion (auto=mejor disponible, "
                              "lightning.qubit ~10-100x mas rapido)")
     parser.add_argument("--circuit-type",
                         choices=["sasquatch", "quantum_fnet"],
-                        default="quantum_fnet",
+                        default=CIRCUIT_TYPE,
                         help="Tipo de circuito: sasquatch (QFT+IQFT) o quantum_fnet (QFT sin IQFT)")
     parser.add_argument("--scheduler",
                         choices=["plateau", "cosine"],
-                        default="cosine",
+                        default=SCHEDULER_TYPE,
                         help="Scheduler: plateau (ReduceLROnPlateau) o cosine (CosineAnnealingWarmRestarts)")
-    parser.add_argument("--T-0", type=int, default=20,
+    parser.add_argument("--scheduler-factor", type=float, default=SCHEDULER_FACTOR,
+                        help="Factor del scheduler (eta_min para cosine, factor de reduccion para plateau)")
+    parser.add_argument("--T-0", type=int, default=T_0,
                         help="T_0 para CosineAnnealingWarmRestarts (epocas del primer ciclo)")
-    parser.add_argument("--T-mult", type=int, default=2,
+    parser.add_argument("--T-mult", type=int, default=T_MULT,
                         help="T_mult para CosineAnnealingWarmRestarts (factor multiplicativo por ciclo)")
     args = parser.parse_args()
 
@@ -99,13 +106,12 @@ def main():
         device_backend=args.device_backend,
         circuit_type=args.circuit_type,
         scheduler_type=args.scheduler,
+        scheduler_factor=args.scheduler_factor,
         T_0=args.T_0,
         T_mult=args.T_mult,
+        patience=args.patience,
+        l_kernel=args.l_kernel,
     )
-    if args.patience is not None:
-        cfg.patience = args.patience
-    if args.l_kernel is not None:
-        cfg.l_kernel = args.l_kernel
 
     # Resolver max_tokens: prioridad a valor explicito > modo > default
     if args.max_tokens is not None:

@@ -68,8 +68,10 @@ OPTIMIZER: str = "adamw"
 SCHEDULER_TYPE: str = "cosine"
 """Tipo de scheduler: 'plateau' (ReduceLROnPlateau) o 'cosine' (CosineAnnealingWarmRestarts)."""
 
-SCHEDULER_FACTOR: float = 0.5
-"""Factor de reducción del scheduler (ReduceLROnPlateau) o eta_min relativo (cosine)."""
+SCHEDULER_FACTOR: float = 0.01
+"""Factor de reducción del scheduler (ReduceLROnPlateau) o eta_min relativo (cosine).
+Con CosineAnnealingWarmRestarts, eta_min = lr * scheduler_factor = 1e-5.
+Valores bajos (~0.01) permiten fine-tuning fino tras los warm restarts."""
 
 SCHEDULER_PATIENCE: int = 10
 """Paciencia del scheduler (épocas sin mejora para reducir LR, solo plateau)."""
@@ -259,6 +261,8 @@ class Config:
                             help="T_0 para CosineAnnealingWarmRestarts")
         parser.add_argument("--T-mult", type=int, default=T_MULT,
                             help="T_mult para CosineAnnealingWarmRestarts")
+        parser.add_argument("--scheduler-factor", type=float, default=SCHEDULER_FACTOR,
+                            help="Factor del scheduler (eta_min para cosine, factor de reduccion para plateau)")
         parser.add_argument("--scheduler-patience", type=int, default=SCHEDULER_PATIENCE,
                             help="Paciencia del scheduler ReduceLROnPlateau")
         parser.add_argument("--interactive", "-i", action="store_true",
@@ -281,7 +285,7 @@ class Config:
             epochs=args.epochs,
             patience=args.patience,
             scheduler_type=args.scheduler,
-            scheduler_factor=SCHEDULER_FACTOR,
+            scheduler_factor=args.scheduler_factor,
             scheduler_patience=args.scheduler_patience,
             T_0=args.T_0,
             T_mult=args.T_mult,
