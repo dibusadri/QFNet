@@ -27,6 +27,14 @@ if script_dir not in sys.path:
 # mas tarde dentro del flujo de ejecucion.
 import pennylane  # noqa: F401
 
+# Monkey-patch de MottonenStatePreparation para permitir broadcasting
+# con data re-uploading (reupload > 1) y batch_size > 1.
+# El codigo subyacente YA SOPORTA broadcasting; la unica barrera es un
+# guard clause artificial en la linea 411 de mottonen.py.
+# Ver _mottonen_patch.py para mas detalles.
+from _mottonen_patch import apply_patch as _apply_mottonen_patch
+_apply_mottonen_patch()
+
 import argparse
 import numpy as np
 

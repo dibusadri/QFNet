@@ -16,6 +16,15 @@ from __future__ import annotations
 import os
 import sys
 
+# Monkey-patch de MottonenStatePreparation para permitir broadcasting
+# con data re-uploading (reupload > 1) y batch_size > 1.
+# El codigo subyacente YA SOPORTA broadcasting; la unica barrera es un
+# guard clause artificial en la linea 411 de mottonen.py.
+# Ver _mottonen_patch.py para mas detalles.
+import pennylane as qml  # noqa: F401 - debe importarse antes del patch
+from _mottonen_patch import apply_patch as _apply_mottonen_patch
+_apply_mottonen_patch()
+
 import numpy as np
 
 from config import (

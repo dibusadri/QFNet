@@ -63,18 +63,32 @@ El proyecto soporta **dos variantes** del circuito, seleccionables con `--circui
 - Arquitectura del paper original (arXiv:2403.14753)
 - La IQFT devuelve los datos al dominio de posición antes del perceptron
 
+### Data Re-uploading 🔄
+
+Ambas arquitecturas soportan **data re-uploading** (`--reupload R`): los datos se
+codifican R veces, intercaladas con capas de kernel independientes:
+
+```
+[AmpEmbed → QFT → U_kernel(θ₁)] → [AmpEmbed → QFT → U_kernel(θ₂)] → ... ×R → perceptron
+```
+
+- Cada repetición tiene sus propios parámetros de kernel (θ₁, θ₂, ... θ_R)
+- Aumenta la expresividad del modelo sin añadir qubits
+- **Coste**: R × más parámetros de kernel y R × más puertas
+- **Total parámetros con reupload**: `R × L × 3 × N + 4 × N`
+
 ### Componentes comunes
 
 | Componente | Operación | Parámetros |
 |-----------|-----------|------------|
 | **Embedding** | `AmplitudeEmbedding` (N qubits) | 0 (fijo) |
 | **QFT⊗N** | `qml.QFT` (N qubits) | 0 (fijo) |
-| **U_kernel(θ)** | `StronglyEntanglingLayers` (L capas sobre N qubits) | L × 3 × N |
+| **U_kernel(θ)** | `StronglyEntanglingLayers` (L capas sobre N qubits) | R × L × 3 × N |
 | **H[ancilla]** | `qml.Hadamard` (1 qubit) | 0 (fijo) |
 | **U_p(θ)** | Perceptron: `CRX, RX, CRZ, RZ` por cada data qubit → ancilla | 4 × N |
 | **Medida** | `qml.probs(wires=[ancilla])` → `P(|1⟩)` | — |
 
-**Total parámetros**: `L × 3 × N + 4 × N`
+**Total parámetros**: `R × L × 3 × N + 4 × N`
 
 ### Kernel Ansatz
 
@@ -228,7 +242,9 @@ python main.py
 | `--batch-size` | `32` | Tamaño de batch |
 | `--epochs` | `50` | Épocas máximas |
 | `--kernel-type` | `strongly_entangling` | `strongly_entangling` (3 rot/qubit) o `basic_entangling` (1 rot/qubit) |
+| `--reupload` | `1` | Factor de data re-uploading (1 = sin, >1 = R codificaciones intercaladas) |
 | `--device-backend` | `auto` | `auto`, `lightning.gpu`, `lightning.qubit`, `default.qubit` |
+| `--scheduler-factor` | `0.01` | Factor del scheduler (gamma para plateau, solo informativo para cosine) |
 | `--grad-clip` | `None` | Gradient clipping max norm |
 | `--subsample` | `None` | Usar solo N muestras (pruebas rápidas) |
 
@@ -238,6 +254,7 @@ python main.py
 |---------------|-------------|
 | **Autodetección de backend** | `lightning.gpu` → `default.qubit` (+backprop) → `lightning.qubit`. El mejor disponible se selecciona solo. |
 | **Backpropagation** | `default.qubit` + `diff_method="backprop"` es ~7-20× más rápido que parameter-shift |
+| **Data Re-uploading** | Re-codifica los datos R veces intercaladas con capas de kernel. Aumenta expresividad sin añadir qubits. |
 | **CosineAnnealingWarmRestarts** | Resetea el LR periódicamente para escapar de barren plateaus. Más efectivo que ReduceLROnPlateau para VQAs. |
 | **Near-identity initialization** | Inicializa parámetros en `[-scale, scale]` para empezar en región de gradientes no nulos |
 | **Gradient clipping** | Opcional para estabilizar entrenamiento |
@@ -274,6 +291,39 @@ Actualmente **ningún framework cuántico** soporta GPU + backpropagation para s
 
 ---
 
+## 🩹 Monkey-patch de MottonenStatePreparation
+
+### El problema
+
+PennyLane (v0.39+) tiene una restricción **artificial** en [`MottonenStatePreparation`](SASQuaTCh/.venv/Lib/site-packages/pennylane/templates/state_preparations/mottonen.py:411) que impide el broadcasting con batch. Esto bloquea el data re-uploading (`reupload > 1`) porque `AmplitudeEmbedding` usa `MottonenStatePreparation` internamente y la segunda codificación encuentra los qubits fuera del estado |0⟩.
+
+```python
+# mottonen.py, lineas 411-416 — el guard clause que causa el problema:
+if len(qml.math.shape(state_vector)) > 1:
+    raise ValueError("Broadcasting with MottonenStatePreparation is not supported...")
+```
+
+### La solución
+
+El código subyacente (`compute_theta`, `_get_alpha_y`, `_get_alpha_z`, `_apply_uniform_rotation_dagger`) **YA SOPORTA broadcasting** de forma nativa. El archivo [`_mottonen_patch.py`](SASQuaTCh/_mottonen_patch.py) reemplaza `MottonenStatePreparation.compute_decomposition` con una versión idéntica pero sin ese guard clause.
+
+Los entry points ([`run_imdb.py`](SASQuaTCh/run_imdb.py:35) y [`main.py`](SASQuaTCh/main.py:25)) aplican el patch automáticamente al inicio. No se requiere ninguna acción adicional del usuario.
+
+### Rendimiento
+
+El patch elimina el error pero **no acelera** la ejecución. Mottonen genera ~4K puertas por muestra independientemente del batch:
+
+| Qubits | Puertas/sample | Tiempo/epoch (batch=32) | Factor vs 8q |
+|--------|---------------|------------------------|-------------|
+| 8 | ~255 | ~30 min | 1× |
+| 10 | ~1023 | ~2h | 4× |
+| 12 | ~4095 | ~9h | 16× |
+| 13 | ~8191 | ~36h | 64× |
+
+> ⚠️ Con 12+ qubits y `reupload=2`, cada epoch puede tardar ~9h. Para experimentos rápidos, se recomienda reducir `--max-tokens` (menos qubits) o `--v-word2vec`.
+
+---
+
 ## 📚 Referencias
 
 1. **SASQuaTCh** (2024): "Learning with SASQuaTCh: a Novel Variational Quantum Transformer Architecture with Kernel-Based Self-Attention" — [arXiv:2403.14753](https://arxiv.org/abs/2403.14753)
@@ -283,5 +333,3 @@ Actualmente **ningún framework cuántico** soporta GPU + backpropagation para s
 5. **CUDA-Q**: [NVIDIA CUDA-Q](https://developer.nvidia.com/cuda-q)
 
 ---
-
-*Trabajo de Fin de Máster — Física — Clasificación cuántica de sentimiento con arquitecturas transformer variacionales.*

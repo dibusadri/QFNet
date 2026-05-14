@@ -1,17 +1,17 @@
 """
 Circuito Quantum FNet (variante SASQuaTCh sin IQFT).
- 
+
 Arquitectura:
   |ψ⟩ → QFT⊗N → U_kernel(θ) → H[ancilla] → U_p(θ) → medicion ancilla
 
 Con data re-uploading (reupload > 1):
   [AmpEmbed → QFT⊗N → U_kernel(θ_i)] × R → H[ancilla] → U_p(θ) → medicion
- 
+
 Comparado con SASQuaTCh, se elimina la IQFT⊗N. Esto sigue la
 intuicion del paper FNet (https://arxiv.org/abs/2105.03824):
 mezclar en el dominio de frecuencias es suficiente, y la transformada
 inversa no es necesaria para que la red aprenda representaciones utiles.
- 
+
 Donde:
   - |ψ⟩: estado inicial tras AmplitudeEmbedding en N qubits de datos
   - QFT⊗N: transformada de Fourier cuantica por bloque
@@ -20,12 +20,39 @@ Donde:
   - U_p(θ): perceptron readout (CRX,RX,CRZ,RZ por data qubit)
   - Medicion: qml.probs(wires=[ancilla]) → [P(0), P(1)]
   - R: reupload, numero de codificaciones de datos (1 = sin re-uploading)
- 
+
 Tipos de kernel ansatz:
   - ``'strongly_entangling'`` (default): qml.StronglyEntanglingLayers,
     3 rotaciones (RY,RZ,RY) + CNOT por capa, params shape (L, N, 3).
   - ``'basic_entangling'``: qml.BasicEntanglerLayers,
     1 rotacion (RX) + CNOT por capa, params shape (L, N).
+
+.. warning::
+
+    Data re-uploading (reupload > 1) con batch_size > 1 requiere el
+    **monkey-patch de MottonenStatePreparation** (``_mottonen_patch.py``).
+    PennyLane rechaza broadcasting en ``AmplitudeEmbedding`` cuando los
+    qubits no estan en |0⟩ (segunda llamada en adelante) mediante un
+    guard clause artificial en ``mottonen.py:411-416``. El codigo
+    subyacente YA SOPORTA broadcasting; el patch simplemente elimina
+    ese check.
+
+    Los entry points (``run_imdb.py``, ``main.py``) aplican el patch
+    automaticamente. Para usar este circuito fuera de ellos:
+
+    .. code-block:: python
+
+        from _mottonen_patch import apply_patch as _apply_mottonen_patch
+        _apply_mottonen_patch()
+        # AHORA se puede instanciar QuantumFNetCircuit con reupload > 1
+
+.. note::
+
+    **Rendimiento**: El monkey-patch resuelve el error pero no acelera
+    la ejecucion. Mottonen genera ~4095 puertas por muestra
+    independientemente del batch. Con 12 qubits y reupload=2:
+    ~8.9h/epoch (batch_size=32). Reducir qubits acelera
+    exponencialmente: 8 qubits ≈ 16x mas rapido (~30 min/epoch).
 """
 
 from __future__ import annotations
@@ -201,13 +228,16 @@ class QuantumFNetCircuit:
         Arquitectura Quantum FNet (con data re-uploading):
           [AmpEmbed -> QFT -> U_kernel] × reupload -> H[ancilla] -> U_p -> medicion
  
-        El QNode esta envuelto con ``qml.transforms.broadcast_expand``
-        para que ``inputs`` y ``kernel_params`` lleguen sin dimension
-        de batch. El reshape a la estructura del kernel se hace aqui.
+        El broadcasting funciona gracias al monkey-patch
+        ``_mottonen_patch.apply_patch()`` que elimina la restriccion
+        artificial de MottonenStatePreparation. ``weight_shapes`` declara
+        ``kernel_params`` con shape 4D para que PennyLane no añada
+        dimension de batch a los pesos.
  
         Args:
-            inputs: Vector amplitude-encoded de longitud 2^N (sin batch).
-            kernel_params: Parametros del kernel, shape 1D (params_kernel,).
+            inputs: Vector amplitude-encoded con shape (batch, 2^N).
+            kernel_params: Parametros del kernel con shape
+                (reupload, l_kernel, n_data, ppqpl).
             perceptron_params: Parametros del perceptron, shape (4*N,).
  
         Returns:
@@ -215,14 +245,9 @@ class QuantumFNetCircuit:
         """
         kernel_template = self.KERNEL_REGISTRY[self.kernel_type]["template"]
  
-        # kernel_params llega como 1D (params_kernel,) porque
-        # broadcast_expand elimina la dimension de batch antes de
-        # llamar al QNode. Hacemos reshape a la estructura correcta.
-        ppqpl = self.KERNEL_REGISTRY[self.kernel_type]["params_per_qubit_per_layer"]
-        if ppqpl > 1:
-            kp = kernel_params.reshape(self.reupload, self.l_kernel, self.n_data, ppqpl)
-        else:
-            kp = kernel_params.reshape(self.reupload, self.l_kernel, self.n_data)
+        # kernel_params ya llega con shape (R, L, N, 3) o (R, L, N)
+        # desde weight_shapes. No necesita reshape.
+        kp = kernel_params
  
         # Data re-uploading loop: [AmplitudeEmbedding -> QFT -> U_kernel] × reupload
         for step in range(self.reupload):
@@ -258,21 +283,25 @@ class QuantumFNetCircuit:
     def to_torch_layer(self) -> qml.qnn.TorchLayer:
         """Convierte el circuito en una capa PyTorch (TorchLayer).
  
-        ``weight_shapes`` declara ``kernel_params`` como 1D para que solo
-        ``inputs`` tenga dimension batch. El reshape a (R, L, N, 3) se hace
-        dentro de ``_circuit``. El QNode esta envuelto con
-        ``qml.transforms.broadcast_expand`` para dividir el batch en tapes
-        individuales y evitar el error de MottonenStatePreparation.
+        ``weight_shapes`` declara ``kernel_params`` con shape 4D (o 3D
+        para basic_entangling) para que PennyLane no añada dimension
+        de batch a los pesos. El broadcasting de AmplitudeEmbedding
+        funciona gracias al monkey-patch ``_mottonen_patch.apply_patch()``
+        que DEBE llamarse antes de instanciar cualquier circuito.
  
         Returns:
             ``qml.qnn.TorchLayer`` listo para integrar en un ``nn.Module``.
         """
+        ppqpl = self.KERNEL_REGISTRY[self.kernel_type]["params_per_qubit_per_layer"]
+        if ppqpl > 1:
+            kernel_shape = (self.reupload, self.l_kernel, self.n_data, ppqpl)
+        else:
+            kernel_shape = (self.reupload, self.l_kernel, self.n_data)
         weight_shapes = {
-            "kernel_params": (self.params_kernel,),
+            "kernel_params": kernel_shape,
             "perceptron_params": (self.params_perceptron,),
         }
-        wrapped_qnode = qml.transforms.broadcast_expand(self._qnode)
-        return qml.qnn.TorchLayer(wrapped_qnode, weight_shapes)
+        return qml.qnn.TorchLayer(self._qnode, weight_shapes)
  
     def __repr__(self) -> str:
         return (
