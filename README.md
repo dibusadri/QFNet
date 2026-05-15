@@ -289,6 +289,30 @@ Prioridad: lightning.gpu → default.qubit (+backprop) → lightning.qubit (expl
 
 Actualmente **ningún framework cuántico** soporta GPU + backpropagation para simulación con `qml.probs()`. El análisis detallado (5 frameworks evaluados) está en [`plan_SASQuaTCh.md`](plan_SASQuaTCh.md#26-análisis-gpu-y-frameworks-cuánticos). La infraestructura de autodetección permite migrar a `lightning.gpu` + backprop cuando esté disponible cambiando una sola línea.
 
+### Nota sobre adjoint
+
+`diff_method='adjoint'` en `lightning.qubit` **no es compatible** con `qml.probs()` en PennyLane 0.44.1, lanzando `QuantumFunctionError`. No se puede usar como alternativa a backprop.
+
+### Nota sobre shots (muestreo)
+
+Una pregunta frecuente es si usar **shots** (muestreo de la distribución de salida) en lugar del statevector completo podría acelerar el entrenamiento.
+
+**¿Shots + backprop?** ❌ Incompatible. `diff_method='backprop'` requiere el statevector exacto para autograd.
+
+**¿Shots + parameter-shift?** Técnicamente sí, pero:
+
+| Método | Coste por batch | Escala con |
+|--------|:---------------:|:----------:|
+| **backprop** (statevector) | 1 forward + 1 backward | O(2^N) — 1024 para N=10 |
+| **parameter-shift + shots** | 2 × P forwards | O(P) — 2 × 500 = 1000 para P=500 |
+
+Con nuestro circuito (N ~ 8-10, P ~ 200-500), ambos métodos tienen coste similar (~1000 operaciones) pero parameter-shift tiene el **overhead de construir/re-evaluar el circuito** 2P veces. El benchmark real confirma:
+
+- **Sin batch** (1 muestra): parameter-shift/lightning es **~3.8× más rápido** que backprop/default.qubit
+- **Batch=32** (nuestro caso): parameter-shift/lightning es solo **~1.1× más rápido** — diferencia marginal
+
+**Conclusión:** Con qubits modestos (N ≤ 12) y muchos parámetros (P > 100), **backprop + default.qubit es tan rápido o más que cualquier alternativa**. Shots solo serían beneficiosos para circuitos muy anchos (N ⨠ 12) y superficiales (P ≪ 100), donde O(2^N) se vuelve prohibitivo y O(P) es manejable.
+
 ---
 
 ## 🩹 Monkey-patch de MottonenStatePreparation

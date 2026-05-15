@@ -69,9 +69,27 @@ def _detect_backend(
 
     Prioridad en modo ``'auto'``:
         1. ``lightning.gpu`` si hay CUDA + pennylane-lightning-gpu instalado.
-        2. ``default.qubit`` con backprop (~7-20× más rápido que
-           lightning.qubit + parameter-shift).
+        2. ``default.qubit`` con backprop, la opción más rápida para nuestro
+           circuito (pocos qubits, muchos parámetros).
         3. ``lightning.qubit`` solo si se pide explícitamente.
+
+    Notas sobre métodos de diferenciación alternativos:
+
+    - ``diff_method='adjoint'`` (lightning.qubit): NO compatible con
+      ``qml.probs()`` en PennyLane 0.44.1. Lanza
+      ``QuantumFunctionError: does not support adjoint``.
+
+    - ``diff_method='parameter-shift'`` (lightning.qubit): Funciona, pero
+      con batch=32 (nuestro caso real) solo es ~1.1× más rápido que
+      backprop/default.qubit. La ganancia es marginal porque parameter-shift
+      requiere 2×P evaluaciones del circuito (P = num. parámetros) por batch,
+      mientras que backprop ejecuta 1 forward + 1 backward con costo O(2^N).
+
+    - **Shots** (``qml.probs(wires=..., shots=N)``): Incompatible con
+      ``diff_method='backprop'``. Para usar shots habría que cambiar a
+      ``parameter-shift``, pero el costo O(P) con P ~ 500 lo haría más
+      lento que backprop con N modestos (N <= 12). Shots serían beneficiosos
+      solo con circuitos muy anchos (N >> 12) y superficiales (P pequeño).
 
     Args:
         preferred: Backend preferido. 'auto' = prioridad por velocidad.
@@ -106,17 +124,20 @@ def _detect_backend(
                 )
             # Si no hay GPU y era 'auto', continuar a CPU
 
-    # ── default.qubit (Python, backprop ~7-20× más rápido que
-    #    lightning.qubit + parameter-shift) ──
-    #    En modo 'auto', default.qubit + backprop es la opción más rápida.
+    # ── default.qubit (Python, backprop) ──
+    #    Para nuestro circuito (N <= 12, P ~ 500), backprop + default.qubit
+    #    es la opción más rápida porque:
+    #      - backprop: 1 forward + 1 backward con costo O(2^N)
+    #      - parameter-shift: 2*P forwards con costo O(2^N) cada uno
+    #      - Con N=10, 2^N=1024; con P=500, 2*P=1000. La diferencia es mínima
+    #        y parameter-shift no se beneficia del batching como backprop.
     if preferred == "default.qubit" or preferred == "auto":
         return "default.qubit", "default.qubit (Python, backprop rápido)", effective_dm
 
-    # ── lightning.qubit (C++ CPU, ~10-100× más rápido que default.qubit
-    #    PARA SIMULACIÓN, pero NO soporta backprop con qml.probs()) ──
+    # ── lightning.qubit (C++ CPU) ──
     #    Solo se usa si el usuario lo pide explícitamente.
-    #    Al usar parameter-shift el entrenamiento se vuelve más lento que
-    #    default.qubit + backprop.
+    #    NO soporta backprop con qml.probs(). Tampoco soporta adjoint.
+    #    Con parameter-shift la ganancia es marginal (~1.1× con batch=32).
     if preferred == "lightning.qubit":
         try:
             importlib.import_module("pennylane_lightning")
@@ -124,7 +145,14 @@ def _detect_backend(
                 warnings.warn(
                     "lightning.qubit no soporta backprop con qml.probs() → "
                     "usando parameter-shift. "
-                    "default.qubit + backprop es ~7-20x más rápido."
+                    "Nota: con batch=32 la ganancia es solo ~1.1× frente a "
+                    "default.qubit + backprop."
+                )
+                effective_dm = "parameter-shift"
+            elif effective_dm == "adjoint":
+                warnings.warn(
+                    "lightning.qubit + adjoint no es compatible con qml.probs() "
+                    "en PennyLane 0.44.1 → usando parameter-shift."
                 )
                 effective_dm = "parameter-shift"
             return "lightning.qubit", "lightning.qubit (C++ CPU)", effective_dm
