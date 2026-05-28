@@ -29,6 +29,7 @@ from utils import (
     circuit_metrics,
     plot_curves,
     save_circuit_metrics,
+    save_raw_predictions,
     save_summary,
     save_training_log,
 )
@@ -480,6 +481,20 @@ def run_training(
     test_loss, test_acc = evaluate_epoch(model, test_loader)
     print(f"  Test Loss: {test_loss:.4f}")
     print(f"  Test Acc:  {test_acc:.4f} ({test_acc:.2%})")
+
+    # ── Guardar predicciones crudas ──
+    model.eval()
+    all_probs = []
+    all_labels = []
+    with torch.no_grad():
+        for features, labels in test_loader:
+            y_hat = model(features)  # shape: (batch, 2)
+            all_probs.append(y_hat.cpu().numpy())
+            all_labels.append(labels.cpu().numpy())
+
+    all_probs = np.concatenate(all_probs, axis=0)
+    all_labels = np.concatenate(all_labels, axis=0)
+    save_raw_predictions(all_probs, all_labels, results_dir)
 
     t_total = time.perf_counter() - t_total_start
 

@@ -386,3 +386,45 @@ def save_summary(
         json.dump(summary, f, indent=2, ensure_ascii=False)
     print(f"Summary guardado en: {path}")
     return path
+
+
+# ──────────────────────────────────────────────
+#  Predicciones crudas
+# ──────────────────────────────────────────────
+
+
+def save_raw_predictions(
+    probs: np.ndarray,
+    labels: np.ndarray,
+    results_dir: str,
+    filename: str = "raw_predictions.csv",
+) -> str:
+    """Guarda predicciones crudas como CSV para comparacion entre modelos.
+
+    Args:
+        probs: Array (N, 2) con probabilidades [P(0), P(1)].
+        labels: Array (N,) con etiquetas verdaderas (0 o 1).
+        results_dir: Directorio de resultados.
+        filename: Nombre del archivo CSV.
+
+    Returns:
+        Ruta al archivo guardado.
+    """
+    import csv
+
+    path = os.path.join(results_dir, filename)
+    pred_labels = (probs[:, 1] > 0.5).astype(int)
+
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["prob_class0", "prob_class1", "true_label", "pred_label"])
+        for i in range(len(labels)):
+            writer.writerow([
+                float(probs[i, 0]),
+                float(probs[i, 1]),
+                int(labels[i]),
+                int(pred_labels[i]),
+            ])
+
+    print(f"Raw predictions guardadas en: {path}")
+    return path
