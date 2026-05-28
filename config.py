@@ -101,17 +101,21 @@ y añade R veces el AmplitudeEmbedding+QFT. Basado en Perez-Salinas et al. (2020
 # El directorio base del proyecto SASQuaTCh (donde está este archivo)
 _PROJECT_DIR: str = os.path.dirname(os.path.abspath(__file__))
 
-DATASET_DIR: str = os.path.join(_PROJECT_DIR, "datasets")
-"""Directorio raíz para datasets."""
+# Directorios locales (fuera de OneDrive, para no saturar espacio en nube)
+_LOCAL_BASE: str = r"C:\TFM"
+os.makedirs(_LOCAL_BASE, exist_ok=True)
 
-RESULTS_DIR: str = os.path.join(_PROJECT_DIR, "results")
-"""Directorio raíz para resultados de entrenamiento."""
+DATASET_DIR: str = os.path.join(_PROJECT_DIR, "datasets")
+"""Directorio raiz para datasets (local, pequeño)."""
+
+RESULTS_DIR: str = os.path.join(_LOCAL_BASE, "results_sasquatch")
+"""Directorio raiz para resultados de entrenamiento (local, C:\\TFM\\)"""
 
 WORD2VEC_DIR: str = os.path.join(_PROJECT_DIR, "word2vec")
-"""Directorio para guardar modelos Word2Vec."""
+"""Directorio para guardar modelos Word2Vec (local, pequeño)."""
 
-CIRCUITS_DIR: str = os.path.join(_PROJECT_DIR, "circuits")
-"""Directorio para guardar circuitos pre-procesados."""
+CIRCUITS_DIR: str = os.path.join(_LOCAL_BASE, "circuits_sasquatch")
+"""Directorio para guardar circuitos pre-procesados (local, C:\\TFM\\)"""
 
 
 # ──────────────────────────────────────────────
