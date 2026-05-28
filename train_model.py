@@ -346,6 +346,8 @@ def run_training(
     dev_labels: np.ndarray,
     test_features: np.ndarray,
     test_labels: np.ndarray,
+    t_w2v: float = 0.0,
+    t_prep: float = 0.0,
 ) -> dict:
     """Ejecuta el pipeline completo de entrenamiento.
 
@@ -357,6 +359,8 @@ def run_training(
         dev_labels: Labels de validación (N_dev,).
         test_features: Features de test (N_test, max_features).
         test_labels: Labels de test (N_test,).
+        t_w2v: Tiempo de entrenar/cargar Word2Vec en segundos.
+        t_prep: Tiempo de preparacion de datos (amplitude encoding) en segundos.
 
     Returns:
         Diccionario con resultados del entrenamiento.
@@ -527,6 +531,8 @@ def run_training(
         start_dt=start_dt,
         config=config.to_dict(),
         results_dir=results_dir,
+        time_w2v_seconds=t_w2v,
+        time_prep_seconds=t_prep,
     )
 
     print(f"\nResultados guardados en: {results_dir}")

@@ -155,6 +155,8 @@ def main():
         print(f"SASQuaTCh — Entrenamiento con IMDb{reupload_tag}")
     print("=" * 60)
 
+    import time
+
     # Preparar datos
     print("\nPreparando datos...")
     data_dir = os.path.join(cfg.dataset_dir, "imdb")
@@ -210,6 +212,7 @@ def main():
     print("=" * 60)
 
     # Word2Vec: cargar con la dimension correcta o entrenar uno nuevo
+    t_w2v_start = time.perf_counter()
     w2v_path = os.path.join(cfg.word2vec_dir, f"imdb_word2vec_v{cfg.v_word2vec}.model")
     if os.path.exists(w2v_path):
         print(f"Cargando Word2Vec desde: {w2v_path}")
@@ -225,7 +228,9 @@ def main():
             vector_size=cfg.v_word2vec,
             path=w2v_path,
         )
+    t_w2v = time.perf_counter() - t_w2v_start
     print(f"  Word2Vec vocab: {len(w2v_model.wv)}")
+    print(f"  Tiempo Word2Vec: {t_w2v:.1f}s")
 
     cache_dir = os.path.join(cfg.circuits_dir, "imdb")
     os.makedirs(cache_dir, exist_ok=True)
@@ -238,6 +243,7 @@ def main():
     cache_dev   = os.path.join(cache_dir, f"dev{v_suffix}{mt_suffix}{subsample_suffix}.pkl")
     cache_test  = os.path.join(cache_dir, f"test{v_suffix}{mt_suffix}{subsample_suffix}.pkl")
 
+    t_prep_start = time.perf_counter()
     train_f, train_l = prepare_dataset(
         "train", w2v_model, cfg.max_tokens, cfg.max_features,
         train_items, cache_path=cache_train,
@@ -250,7 +256,9 @@ def main():
         "test", w2v_model, cfg.max_tokens, cfg.max_features,
         test_items, cache_path=cache_test,
     )
+    t_prep = time.perf_counter() - t_prep_start
     print(f"  Features: train={train_f.shape}, dev={dev_f.shape}, test={test_f.shape}")
+    print(f"  Tiempo preparacion features: {t_prep:.1f}s")
 
     # Entrenar
     results = run_training(
@@ -258,6 +266,8 @@ def main():
         train_f, train_l,
         dev_f, dev_l,
         test_f, test_l,
+        t_w2v=t_w2v,
+        t_prep=t_prep,
     )
 
     def _fmt(secs: float) -> str:

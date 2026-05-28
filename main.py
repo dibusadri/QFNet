@@ -210,8 +210,10 @@ def _prepare_data(cfg: Config):
     """Prepara los datos: carga, Word2Vec, amplitude encoding.
 
     Returns:
-        ``(train_f, train_l, dev_f, dev_l, test_f, test_l)``.
+        ``(train_f, train_l, dev_f, dev_l, test_f, test_l, t_w2v, t_prep)``.
     """
+    import time
+
     print("\n" + "=" * 60)
     print("Preparando datos...")
     print("=" * 60)
@@ -245,6 +247,7 @@ def _prepare_data(cfg: Config):
     print(f"Total sentences tokenizadas: {len(all_sentences)}")
 
     # ── Word2Vec ──
+    t_w2v_start = time.perf_counter()
     w2v_path = os.path.join(cfg.word2vec_dir, f"{cfg.dataset}_word2vec.model")
     if os.path.exists(w2v_path):
         print(f"Cargando Word2Vec desde: {w2v_path}")
@@ -256,9 +259,11 @@ def _prepare_data(cfg: Config):
             vector_size=cfg.v_word2vec,
             path=w2v_path,
         )
+    t_w2v = time.perf_counter() - t_w2v_start
 
     vocab_size = len(w2v_model.wv)
     print(f"Vocabulario Word2Vec: {vocab_size} palabras")
+    print(f"Tiempo Word2Vec: {t_w2v:.1f}s")
 
     # ── Preprocesar a amplitude features ──
     cache_dir = os.path.join(cfg.circuits_dir, cfg.dataset)
@@ -269,6 +274,7 @@ def _prepare_data(cfg: Config):
     subsample_suffix = f"_sub{cfg.subsample}" if cfg.subsample else ""
 
     print("Generando features (amplitude encoding)...")
+    t_prep_start = time.perf_counter()
     train_f, train_l = prepare_dataset(
         "train", w2v_model, cfg.max_tokens, cfg.max_features,
         train_items,
@@ -284,10 +290,12 @@ def _prepare_data(cfg: Config):
         test_items,
         cache_path=os.path.join(cache_dir, f"test{mt_suffix}{subsample_suffix}.pkl"),
     )
+    t_prep = time.perf_counter() - t_prep_start
 
     print(f"\nFeatures shape — train: {train_f.shape}, dev: {dev_f.shape}, test: {test_f.shape}")
+    print(f"Tiempo preparacion features: {t_prep:.1f}s")
 
-    return train_f, train_l, dev_f, dev_l, test_f, test_l
+    return train_f, train_l, dev_f, dev_l, test_f, test_l, t_w2v, t_prep
 
 
 # ──────────────────────────────────────────────
@@ -315,7 +323,7 @@ def main() -> None:
         np.random.seed(cfg.seed)
 
         # Preparar datos
-        train_f, train_l, dev_f, dev_l, test_f, test_l = _prepare_data(cfg)
+        train_f, train_l, dev_f, dev_l, test_f, test_l, t_w2v, t_prep = _prepare_data(cfg)
 
         # Entrenar (run_training construye el circuito internamente)
         results = run_training(
@@ -323,6 +331,8 @@ def main() -> None:
             train_f, train_l,
             dev_f, dev_l,
             test_f, test_l,
+            t_w2v=t_w2v,
+            t_prep=t_prep,
         )
 
         print(f"\n Entrenamiento completado.")

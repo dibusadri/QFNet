@@ -351,6 +351,8 @@ def save_summary(
     config: dict,
     results_dir: str,
     warmup_time: float = 0.0,
+    time_w2v_seconds: float = 0.0,
+    time_prep_seconds: float = 0.0,
 ) -> str:
     """Guarda un resumen de la ejecución.
 
@@ -364,6 +366,8 @@ def save_summary(
         config: Configuración usada.
         results_dir: Directorio de resultados.
         warmup_time: Tiempo de warmup en segundos (opcional).
+        time_w2v_seconds: Tiempo de entrenar/cargar Word2Vec en segundos.
+        time_prep_seconds: Tiempo de preparacion de datos (amplitude encoding) en segundos.
 
     Returns:
         Ruta al archivo guardado.
@@ -373,6 +377,8 @@ def save_summary(
         "total_time_seconds": t_total,
         "training_time_seconds": t_train,
         "warmup_time_seconds": warmup_time,
+        "time_w2v_seconds": time_w2v_seconds,
+        "time_prep_seconds": time_prep_seconds,
         "test_accuracy": test_acc,
         "test_loss": test_loss,
         "best_dev_accuracy": max(history["dev_acc"]) if history["dev_acc"] else 0.0,
