@@ -168,7 +168,7 @@ def _detect_backend(
 
 class SASQuaTChCircuit:
     """Circuito SASQuaTCh completo.
- 
+  
     Args:
         n_data_qubits: Número de qubits de datos (N).
         l_kernel: Número de capas del kernel ansatz.
@@ -178,6 +178,8 @@ class SASQuaTChCircuit:
         diff_method: Método de diferenciación ('backprop' o 'parameter-shift').
         reupload: Data re-uploading factor (1 = sin re-uploading, >1 = R
             codificaciones de datos intercaladas con capas de kernel).
+        use_iqft: Si es True (default), aplica IQFT tras cada kernel.
+            Si es False, omite la IQFT (modo Quantum FNet).
     """
 
     KERNEL_REGISTRY = {
@@ -201,6 +203,7 @@ class SASQuaTChCircuit:
         diff_method: str = "backprop",
         device_backend: str = "auto",
         reupload: int = 1,
+        use_iqft: bool = True,
     ) -> None:
         if kernel_type not in self.KERNEL_REGISTRY:
             raise ValueError(
@@ -214,7 +217,7 @@ class SASQuaTChCircuit:
         self.diff_method = diff_method
         self.device_backend = device_backend
         self.reupload = reupload
-        self._use_iqft = True  # SASQuaTCh aplica IQFT tras cada kernel
+        self._use_iqft = use_iqft  # SASQuaTCh: True (aplica IQFT); QFNet: False (omite IQFT)
  
         self.ancilla_wire = n_data_qubits  # el último wire
  
@@ -289,8 +292,9 @@ class SASQuaTChCircuit:
             qml.QFT(wires=range(self.n_data))
             # U_kernel(θ) — SOLO data qubits (tipo configurable)
             kernel_template(kp[step], wires=range(self.n_data))
-            # IQFT⊗N (QFT inverso)
-            qml.adjoint(qml.QFT)(wires=range(self.n_data))
+            # IQFT⊗N (QFT inverso) — solo si use_iqft=True
+            if self._use_iqft:
+                qml.adjoint(qml.QFT)(wires=range(self.n_data))
  
         # Hadamard en ancilla
         qml.Hadamard(wires=[self.ancilla_wire])
@@ -337,6 +341,7 @@ class SASQuaTChCircuit:
             f"l_kernel={self.l_kernel}, "
             f"kernel_type={self.kernel_type}, "
             f"reupload={self.reupload}, "
+            f"use_iqft={self._use_iqft}, "
             f"device={self._device_name}, "
             f"params_kernel={self.params_kernel}, "
             f"params_perceptron={self.params_perceptron}, "
