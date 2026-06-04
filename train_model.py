@@ -289,7 +289,7 @@ def train_with_early_stopping(
             best_dev_loss = dev_loss
             patience_counter = 0
             torch.save(model.state_dict(), best_model_path)
-            print(f"  → Mejor modelo guardado (dev_loss={dev_loss:.4f})")
+            print(f"  -> Mejor modelo guardado (dev_loss={dev_loss:.4f})")
         else:
             patience_counter += 1
             if patience_counter >= config.patience:
@@ -533,6 +533,7 @@ def run_training(
         results_dir=results_dir,
         time_w2v_seconds=t_w2v,
         time_prep_seconds=t_prep,
+        n_params=config.total_params,
     )
 
     print(f"\nResultados guardados en: {results_dir}")

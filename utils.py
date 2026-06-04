@@ -353,6 +353,7 @@ def save_summary(
     warmup_time: float = 0.0,
     time_w2v_seconds: float = 0.0,
     time_prep_seconds: float = 0.0,
+    n_params: int = 0,
 ) -> str:
     """Guarda un resumen de la ejecución.
 
@@ -384,6 +385,7 @@ def save_summary(
         "best_dev_accuracy": max(history["dev_acc"]) if history["dev_acc"] else 0.0,
         "best_dev_loss": min(history["dev_loss"]) if history["dev_loss"] else 0.0,
         "epochs_completed": len(history["train_loss"]),
+        "n_params": n_params,
         "config": config,
     }
 
