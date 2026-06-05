@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import pickle
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -114,20 +115,38 @@ def load_imdb(
 def load_imdb_fixed(data_dir: str) -> tuple[list[tuple[int, str]], ...]:
     """Carga dataset IMDb pre-procesado (subset fijo identico para ambos modelos).
 
-    Busca primero en C:\TFM\datasets\imdb_fixed\ (ruta comun).
-    Si no, busca en ``data_dir/imdb_fixed/``.
+    Los ficheros son generados por ``scripts/preprocess_imdb.py``.
 
-    Los archivos train.txt, dev.txt, test.txt son generados por
-    ``preprocess_imdb.py``.
+    Busca primero en C:\\TFM\\datasets\\imdb_fixed\\, luego en data_dir.
 
     Returns:
         ``(train_items, dev_items, test_items)`` con split exacto.
     """
-    common_dir = r"C:\TFM\datasets\imdb_fixed"
-    if os.path.isdir(common_dir):
-        fixed_dir = common_dir
-    else:
-        fixed_dir = os.path.join(data_dir, "imdb_fixed")
+    candidates = [
+        Path(r"C:\TFM\datasets\imdb_fixed"),
+        Path(data_dir) / "imdb_fixed",
+    ]
+
+    fixed_dir = None
+    for p in candidates:
+        if p.is_dir():
+            fixed_dir = p
+            break
+
+    if fixed_dir is None:
+        print("\n" + "=" * 60)
+        print("  Dataset imdb_fixed no encontrado.")
+        print("=" * 60)
+        for p in candidates:
+            print(f"    - {p}")
+        print(f"\n  Para generarlo, ejecuta:")
+        print(f"    python scripts/preprocess_imdb.py")
+        print("=" * 60 + "\n")
+        raise FileNotFoundError(
+            "Dataset imdb_fixed no encontrado. "
+            "Ejecuta 'python scripts/preprocess_imdb.py' primero."
+        )
+
     train = _parse_mc_file(os.path.join(fixed_dir, "train.txt"))
     dev = _parse_mc_file(os.path.join(fixed_dir, "dev.txt"))
     test = _parse_mc_file(os.path.join(fixed_dir, "test.txt"))
