@@ -37,6 +37,7 @@ from config import (
 from data_utils import (
     load_mc,
     load_imdb,
+    load_imdb_fixed,
     tokenize,
     train_word2vec,
     load_word2vec,
@@ -222,6 +223,8 @@ def _prepare_data(cfg: Config):
     if cfg.dataset == "mc":
         data_dir = os.path.join(cfg.dataset_dir, "mc")
         train_items, dev_items, test_items = load_mc(data_dir)
+    elif cfg.dataset == "imdb_fixed":
+        train_items, dev_items, test_items = load_imdb_fixed(cfg.dataset_dir)
     else:
         data_dir = os.path.join(cfg.dataset_dir, "imdb")
         print("Cargando dataset IMDb...")

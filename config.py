@@ -228,7 +228,8 @@ class Config:
             description="SASQuaTCh — Quantum Language Model Training"
         )
 
-        parser.add_argument("--dataset", choices=["mc", "imdb"], default="mc")
+        parser.add_argument("--dataset", 
+                            choices=["mc", "imdb", "imdb_fixed"], default="mc")
         parser.add_argument("--max-tokens", type=int, default=None,
                             help="Máximo de tokens por review (se redondea a potencia de 2)")
         parser.add_argument("--max-tokens-mode", choices=["max", "mean"], default=None,

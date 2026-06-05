@@ -111,6 +111,23 @@ def load_imdb(
     return train_items, dev_items, test_items
 
 
+def load_imdb_fixed(data_dir: str) -> tuple[list[tuple[int, str]], ...]:
+    """Carga dataset IMDb pre-procesado (subset fijo identico para ambos modelos).
+
+    Lee de ``data_dir/imdb_fixed/`` los archivos train.txt, dev.txt, test.txt
+    generados por ``preprocess_imdb.py``.
+
+    Returns:
+        ``(train_items, dev_items, test_items)`` con split exacto.
+    """
+    fixed_dir = os.path.join(data_dir, "imdb_fixed")
+    train = _parse_mc_file(os.path.join(fixed_dir, "train.txt"))
+    dev = _parse_mc_file(os.path.join(fixed_dir, "dev.txt"))
+    test = _parse_mc_file(os.path.join(fixed_dir, "test.txt"))
+    print(f"  imdb_fixed: train={len(train)}, dev={len(dev)}, test={len(test)}")
+    return train, dev, test
+
+
 # ──────────────────────────────────────────────
 #  Tokenización
 # ──────────────────────────────────────────────
